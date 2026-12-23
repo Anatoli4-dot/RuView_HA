@@ -1,0 +1,93 @@
+diff --git a/v2/crates/wifi-densepose-sensing-server/src/mqtt/bridge.rs b/v2/crates/wifi-densepose-sensing-server/src/mqtt/bridge.rs
+index d5b83a6..f97cd59 100644
+--- a/v2/crates/wifi-densepose-sensing-server/src/mqtt/bridge.rs
++++ b/v2/crates/wifi-densepose-sensing-server/src/mqtt/bridge.rs
+@@ -29,6 +29,11 @@ use super::state::VitalsSnapshot;
+ /// as having a fall detector; its fall entity goes unavailable.
+ pub const EDGE_FALL_STALE_AFTER: Duration = Duration::from_secs(30);
+ 
++/// Upper bound for the room-level person count published to Home Assistant.
++/// Matches the firmware's `EDGE_MAX_PERSONS` (4): a single ESP32 cannot
++/// responsibly report more occupants than its edge tier models.
++pub const EDGE_MAX_PERSONS: u8 = 4;
++
+ #[derive(Debug, Default)]
+ struct EdgeFall {
+     last_seen: Duration,
+@@ -107,11 +112,23 @@ impl SensingBridge {
+             Some(acc.map_or(c, |a| a.min(c)))
+         })
+         .unwrap_or(0.0);
+-        let n_persons = v["persons"]
+-            .as_array()
+-            .map(|a| a.len() as u32)
+-            .or_else(|| v["estimated_persons"].as_u64().map(|x| x as u32))
+-            .unwrap_or(0);
++        // Room-level person count published to Home Assistant.
++        //
++        // Prefer `estimated_persons` (the room occupancy count produced by the
++        // count pipeline and clamped to the firmware ceiling) over the length
++        // of `persons[]`. `persons[]` is the pose tracker's output: the tracker
++        // keeps Tentative/Active tracks for a few ticks after the person leaves
++        // the detection set, so on a single ESP32 with one occupant `persons[]`
++        // can briefly hold 3-11 stale tracks while `estimated_persons` is 1-2.
++        // Counting the tracked poses made the HA `person_count` entity read
++        // 4-5 with one person in the room. Fall back to `persons[]` only when
++        // `estimated_persons` is absent (older/unrelated producers).
++        let n_persons = v["estimated_persons"]
++            .as_u64()
++            .map(|x| x as u32)
++            .or_else(|| v["persons"].as_array().map(|a| a.len() as u32))
++            .unwrap_or(0)
++            .min(EDGE_MAX_PERSONS as u32);
+ 
+         // Room-level aggregate: the no-nodes fallback, and the per-node default
+         // for any field a node omits.
+@@ -286,6 +303,47 @@ mod tests {
+         assert_eq!(n2.presence_score, 0.0);
+     }
+ 
++    /// Regression: the HA `person_count` entity must come from the room
++    /// occupancy estimate (`estimated_persons`), not from the pose tracker's
++    /// `persons[]` array length. On a single-node setup the tracker can briefly
++    /// hold several Tentative/Active tracks (stale re-ID candidates) while a
++    /// lone occupant is still estimated at 1-2, which made HA show 4-5 people
++    /// in a room with one person.
++    #[test]
++    fn n_persons_prefers_estimated_persons_over_tracker_len() {
++        let v = json!({
++            "type": "sensing_update", "timestamp": 1.0,
++            "classification": { "presence": true, "motion_level": "present_moving", "confidence": 0.9 },
++            // Tracker output: 9 confirmed tracks (phantom tracks included).
++            "persons": [{}, {}, {}, {}, {}, {}, {}, {}, {}],
++            // Honest room-level estimate from the count pipeline.
++            "estimated_persons": 1,
++            "nodes": [ { "node_id": 1, "rssi_dbm": -50.0,
++                         "node_inference": { "classification": "present_moving", "confidence": 0.8 } } ]
++        });
++        let s = snaps(v, "ruview");
++        assert_eq!(s.len(), 1);
++        assert_eq!(
++            s[0].n_persons, 1,
++            "person_count must follow estimated_persons, not persons[] length"
++        );
++    }
++
++    /// Without `estimated_persons` the bridge falls back to `persons[]` length,
++    /// but still clamps to the firmware ceiling (4).
++    #[test]
++    fn n_persons_falls_back_to_persons_and_clamps() {
++        let v = json!({
++            "type": "sensing_update", "timestamp": 1.0,
++            "classification": { "presence": true, "motion_level": "present_moving", "confidence": 0.9 },
++            "persons": [{}, {}, {}, {}, {}, {}, {}],
++            "nodes": [ { "node_id": 1, "rssi_dbm": -50.0,
++                         "node_inference": { "classification": "present_moving", "confidence": 0.8 } } ]
++        });
++        let s = snaps(v, "ruview");
++        assert_eq!(s[0].n_persons, EDGE_MAX_PERSONS as u32);
++    }
++
+     #[test]
+     fn present_still_is_presence_without_motion() {
+         let v = json!({

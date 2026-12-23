@@ -1,0 +1,11 @@
+# Allowlist-style .gitignore: only track the Home Assistant add-on repository
+*
+!.gitignore
+!repository.yaml
+!README.md
+!ruview_sensing/
+!ruview_sensing/**
+!patches/
+!patches/**
+.DS_Store
+**/.DS_Store
