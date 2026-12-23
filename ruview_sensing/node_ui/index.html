@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RuView Node — налаштування плати</title>
+<style>
+  :root { color-scheme: dark; --bg:#070a14; --card:rgba(17,24,42,.9); --line:rgba(120,160,255,.22);
+          --txt:#e8edf7; --mut:#a9b6d3; --acc:#2f6bff; --ok:#37d67a; --warn:#ffbe46; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; padding:28px 16px 48px; color:var(--txt);
+         background: radial-gradient(1200px 600px at 50% -10%, #1b2a4a 0%, #0b1020 55%, var(--bg) 100%);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:18px; }
+  h1 { margin:0 0 4px; font-size:24px; }
+  .sub { color:var(--mut); font-size:14px; }
+  .pills { display:flex; gap:8px; flex-wrap:wrap; }
+  .pill { font-size:12px; padding:4px 10px; border-radius:999px; border:1px solid var(--line);
+          background:rgba(80,130,255,.12); color:#b9d0ff; white-space:nowrap; }
+  .pill.ok { border-color:rgba(55,214,122,.4); background:rgba(55,214,122,.12); color:#9ff0c0; }
+  .pill.err { border-color:rgba(255,107,107,.45); background:rgba(255,107,107,.12); color:#ffb3b3; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px 22px;
+          box-shadow:0 18px 44px rgba(0,0,0,.38); margin-bottom:16px; }
+  .card h2 { margin:0 0 4px; font-size:17px; }
+  .card .hint { color:var(--mut); font-size:13px; margin:0 0 14px; }
+  .row { display:flex; gap:14px; flex-wrap:wrap; align-items:flex-end; }
+  .field { display:flex; flex-direction:column; gap:5px; flex:1 1 180px; min-width:150px; }
+  .field label { font-size:12px; color:var(--mut); letter-spacing:.02em; }
+  input[type=text], input[type=password], input[type=number], select {
+    width:100%; padding:9px 11px; border-radius:9px; border:1px solid rgba(255,255,255,.14);
+    background:rgba(255,255,255,.05); color:var(--txt); font-size:14px; outline:none; }
+  input:focus, select:focus { border-color:var(--acc); box-shadow:0 0 0 3px rgba(47,107,255,.25); }
+  select option { background:#111a2e; }
+  .seg { display:inline-flex; border:1px solid rgba(255,255,255,.14); border-radius:10px; overflow:hidden; }
+  .seg button { background:transparent; border:0; color:var(--mut); padding:9px 14px; cursor:pointer; font-size:14px; }
+  .seg button + button { border-left:1px solid rgba(255,255,255,.12); }
+  .seg button.on { background:var(--acc); color:#fff; }
+  .btn { border:0; border-radius:10px; padding:10px 16px; font-size:14px; font-weight:600; cursor:pointer;
+         background:var(--acc); color:#fff; }
+  .btn:hover { filter:brightness(1.08); }
+  .btn.ghost { background:rgba(255,255,255,.07); color:var(--txt); border:1px solid rgba(255,255,255,.14); font-weight:500; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .slider { display:flex; align-items:center; gap:12px; flex:1 1 260px; }
+  input[type=range] { flex:1; accent-color:var(--acc); }
+  .note { font-size:13px; border-radius:10px; padding:10px 12px; margin-top:12px; }
+  .note.warn { background:rgba(255,190,70,.08); border:1px solid rgba(255,190,70,.3); color:#ffd899; }
+  .note.info { background:rgba(120,160,255,.07); border:1px solid rgba(120,160,255,.22); color:#b8cdf5; }
+  .banner { margin-bottom:16px; display:none; }
+  .banner.show { display:block; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td { padding:5px 8px; border-bottom:1px solid rgba(255,255,255,.06); }
+  td:first-child { color:var(--mut); width:46%; }
+  td:last-child { font-variant-numeric:tabular-nums; word-break:break-word; }
+  .dim { color:#6f7f9f; }
+  #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%) translateY(20px); opacity:0;
+           transition:.2s; max-width:min(760px,92vw); padding:12px 16px; border-radius:12px; font-size:14px;
+           background:#13203c; border:1px solid var(--line); box-shadow:0 12px 34px rgba(0,0,0,.5); pointer-events:none; }
+  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  #toast.ok { border-color:rgba(55,214,122,.5); color:#a9f3c7; }
+  #toast.err { border-color:rgba(255,107,107,.55); color:#ffc0c0; }
+  .actions { margin-top:14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .small { font-size:12px; color:var(--mut); }
+  code { background:rgba(255,255,255,.08); padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>RuView Node — налаштування плати</h1>
+      <div class="sub">ESP32‑S3 · вузол <span id="nodeIdLabel">1</span> · <span id="nodeAddr">—</span></div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pillVer">версія —</span>
+      <span class="pill" id="pillOta">ota —</span>
+      <span class="pill" id="pillMqtt">mqtt led —</span>
+      <span class="pill" id="pillLink">звʼязок…</span>
+    </div>
+  </header>
+
+  <div class="note warn banner" id="pskBanner">
+    <strong>OTA PSK не задано.</strong> Перейдіть у
+    <b>Налаштування → Add-ons → RuView WiFi Sensing → Configuration</b> і вкажіть
+    <code>ota_psk</code> (64 hex-символи) та <code>node_ip</code>, після чого збережіть і перезапустіть add-on.
+  </div>
+
+  <section class="card">
+    <h2>Світлодіод (WS2812)</h2>
+    <p class="hint">За замовчуванням вузол мигає на 40 Гц кольором руху. Зміни застосовуються одразу, без перезавантаження.</p>
+    <div class="row">
+      <div class="field" style="flex:0 0 auto">
+        <label>Режим</label>
+        <div class="seg" id="ledModes">
+          <button data-mode="0">Вимкнено</button>
+          <button data-mode="1">Рівне світло</button>
+          <button data-mode="2">Миготіння 40 Гц</button>
+        </div>
+      </div>
+      <div class="field" style="flex:1 1 260px">
+        <label>Яскравість: <span id="brOut">100</span>%</label>
+        <div class="slider">
+          <input type="range" id="br" min="0" max="100" step="5" value="100">
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="ledApply">Застосувати</button>
+      <span class="small" id="ledState">—</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Wi‑Fi</h2>
+    <p class="hint">Зміна мережі без USB. Вузол перезавантажиться; якщо за вказаний час не підключиться до нової мережі — автоматично поверне попередні налаштування.</p>
+    <div class="row">
+      <div class="field">
+        <label>SSID</label>
+        <input type="text" id="wifiSsid" placeholder="назва мережі 2.4 ГГц" autocomplete="off">
+      </div>
+      <div class="field">
+        <label>Пароль (порожнє = не змінювати)</label>
+        <input type="password" id="wifiPass" placeholder="залиште порожнім, щоб не змінювати" autocomplete="new-password">
+      </div>
+      <div class="field" style="flex:0 1 150px">
+        <label>Час перевірки, с (30–900)</label>
+        <input type="number" id="trialSec" min="30" max="900" step="10" value="120">
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="wifiApply">Змінити Wi‑Fi</button>
+    </div>
+    <div class="note warn">Після зміни мережі IP плати може змінитися (DHCP). Якщо це сталося — оновіть поле <code>node_ip</code> у налаштуваннях add-on (Configuration). Якщо вузол не відповідає — зачекайте до кінця trial, він повернеться у стару мережу.</div>
+  </section>
+
+  <section class="card">
+    <h2>Мережа та сенсори</h2>
+    <p class="hint">Ці параметри читаються при старті, тому вузол перезавантажиться (зміна <code>csi_channel</code> проходить через trial).</p>
+    <div class="row">
+      <div class="field">
+        <label>Куди шле CSI (target_ip)</label>
+        <input type="text" id="targetIp" placeholder="192.168.0.50">
+      </div>
+      <div class="field" style="flex:0 1 130px">
+        <label>target_port</label>
+        <input type="number" id="targetPort" min="1" max="65535" placeholder="5005">
+      </div>
+      <div class="field" style="flex:0 1 110px">
+        <label>node_id</label>
+        <input type="number" id="nodeId" min="0" max="254" placeholder="1">
+      </div>
+      <div class="field" style="flex:0 1 150px">
+        <label>edge_tier</label>
+        <select id="edgeTier">
+          <option value="0">0 — лише CSI</option>
+          <option value="1">1 — базовий DSP</option>
+          <option value="2">2 — повний DSP</option>
+        </select>
+      </div>
+      <div class="field" style="flex:0 1 140px">
+        <label>csi_channel (0 = авто)</label>
+        <input type="number" id="csiChannel" min="0" max="14" placeholder="0">
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="netApply">Зберегти</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Поточні налаштування вузла (NVS)</h2>
+    <p class="hint">Значення, які зараз зберігає плата. «—» означає «не задано, діє значення прошивки за замовчуванням».</p>
+    <table id="cfgTable"><tbody><tr><td colspan="2" class="dim">завантаження…</td></tr></tbody></table>
+    <div class="actions">
+      <button class="btn ghost" id="reload">Оновити</button>
+      <span class="small">Веб‑інтерфейс сервера RuView: <a id="serverUiLink" href="#" target="_blank" rel="noopener" style="color:#8fb6ff">—</a></span>
+    </div>
+  </section>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const MODE_NAMES = {0: 'вимкнено', 1: 'рівне світло', 2: 'миготіння 40 Гц'};
+let cfg = {};
+let ledMode = 2;
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function toast(msg, type) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'show ' + (type || '');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => { t.className = ''; }, 6000);
+}
+
+async function jget(p) {
+  try {
+    const r = await fetch(p, {cache: 'no-store'});
+    const data = await r.json().catch(() => ({error: 'некоректна відповідь'}));
+    return {ok: r.ok, status: r.status, data};
+  } catch (e) { return {ok: false, status: 0, data: {error: String(e)}}; }
+}
+async function jpost(p, body) {
+  try {
+    const r = await fetch(p, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const data = await r.json().catch(() => ({error: 'некоректна відповідь'}));
+    return {ok: r.ok, status: r.status, data};
+  } catch (e) { return {ok: false, status: 0, data: {error: String(e)}}; }
+}
+
+function setPill(el, text, cls) { el.textContent = text; el.className = 'pill' + (cls ? ' ' + cls : ''); }
+
+// Build link to the official sensing-server UI using the current hostname.
+(function () {
+  const url = `http://${window.location.hostname || '192.168.0.50'}:3000/ui/index.html`;
+  const a = $('#serverUiLink');
+  a.href = url;
+  a.textContent = url;
+})();
+
+async function loadInfo() {
+  const r = await jget('api/info');
+  if (!r.ok) return;
+  const info = r.data || {};
+  $('#nodeAddr').textContent = `${info.node_ip || '—'}:${info.node_port || 8032}`;
+  $('#pskBanner').classList.toggle('show', !info.psk_configured);
+  setPill($('#pillMqtt'), info.mqtt_led_bridge ? 'mqtt led: on' : 'mqtt led: off', info.mqtt_led_bridge ? 'ok' : '');
+}
+
+async function loadStatus() {
+  const r = await jget('api/status');
+  if (!r.ok) {
+    setPill($('#pillLink'), 'вузол недоступний', 'err');
+    return;
+  }
+  setPill($('#pillVer'), 'v' + (r.data.version || '?'), 'ok');
+  setPill($('#pillOta'), 'ota: ' + (r.data.ota_state || '?'), r.data.ota_state === 'valid' ? 'ok' : '');
+  setPill($('#pillLink'), 'на звʼязку', 'ok');
+}
+
+function selectLed(mode) {
+  ledMode = mode;
+  document.querySelectorAll('#ledModes button').forEach(b => b.classList.toggle('on', Number(b.dataset.mode) === mode));
+}
+
+function renderConfig() {
+  const t = $('#cfgTable tbody');
+  const keys = Object.keys(cfg).sort();
+  if (!keys.length) { t.innerHTML = '<tr><td colspan="2" class="dim">немає даних</td></tr>'; return; }
+  t.innerHTML = keys.map(k => {
+    const v = cfg[k];
+    const shown = (v === null || v === undefined) ? '<span class="dim">—</span>' : escapeHtml(v);
+    return `<tr><td>${escapeHtml(k)}</td><td>${shown}</td></tr>`;
+  }).join('');
+}
+
+function fillForm() {
+  const m = (cfg.led_mode === null || cfg.led_mode === undefined) ? 2 : Number(cfg.led_mode);
+  const b = (cfg.led_brightness === null || cfg.led_brightness === undefined) ? 100 : Number(cfg.led_brightness);
+  selectLed(m);
+  $('#br').value = b; $('#brOut').textContent = b;
+  $('#ledState').textContent = 'зараз: ' + (MODE_NAMES[m] || m) + ', яскравість ' + b + '%';
+
+  $('#wifiSsid').value = cfg.wifi_ssid || '';
+  if (cfg.target_ip) $('#targetIp').value = cfg.target_ip;
+  if (cfg.target_port) $('#targetPort').value = cfg.target_port;
+  if (cfg.node_id !== null && cfg.node_id !== undefined) { $('#nodeId').value = cfg.node_id; $('#nodeIdLabel').textContent = cfg.node_id; }
+  if (cfg.edge_tier !== null && cfg.edge_tier !== undefined) $('#edgeTier').value = String(cfg.edge_tier);
+  $('#csiChannel').value = (cfg.csi_channel === null || cfg.csi_channel === undefined) ? 0 : cfg.csi_channel;
+}
+
+async function loadConfig() {
+  const r = await jget('api/config');
+  if (!r.ok) {
+    toast('Не вдалося прочитати конфіг вузла: ' + (r.data.error || r.status), 'err');
+    $('#cfgTable tbody').innerHTML = `<tr><td colspan="2" class="dim">${escapeHtml(r.data.error || r.status)}</td></tr>`;
+    return;
+  }
+  const payload = r.data || {};
+  cfg = payload.config || payload;
+  if (payload.trial_pending) toast('Увага: триває trial зміни Wi‑Fi/channel — вузол перевіряє нові налаштування', '');
+  fillForm();
+  renderConfig();
+}
+
+async function applyLed() {
+  const body = {led_mode: ledMode, led_brightness: Number($('#br').value)};
+  const r = await jpost('api/config', body);
+  if (r.ok) {
+    toast('Світлодіод: ' + (r.data.note || 'застосовано'), 'ok');
+    await loadConfig();
+  } else {
+    toast('Помилка: ' + (r.data.error || r.data.note || r.status), 'err');
+  }
+}
+
+async function applyWifi() {
+  const ssid = $('#wifiSsid').value.trim();
+  const pass = $('#wifiPass').value;
+  const trial = Number($('#trialSec').value) || 120;
+  if (!ssid) { toast('Вкажіть SSID', 'err'); return; }
+  if (!confirm('Змінити Wi‑Fi на «' + ssid + '»?\nВузол перезавантажиться. Якщо не підключиться за ' + trial + ' с — поверне старі налаштування.')) return;
+  const body = {wifi_ssid: ssid, trial_seconds: trial};
+  if (pass) body.wifi_password = pass;
+  const r = await jpost('api/config', body);
+  if (r.ok) {
+    toast('Wi‑Fi: ' + (r.data.note || 'записано') + '. Вузол перезавантажується…', 'ok');
+    $('#wifiPass').value = '';
+    setTimeout(() => { loadStatus(); loadConfig(); }, 9000);
+  } else {
+    toast('Помилка: ' + (r.data.error || r.data.note || r.status), 'err');
+  }
+}
+
+async function applyNet() {
+  const body = {};
+  const ti = $('#targetIp').value.trim();
+  if (ti && ti !== cfg.target_ip) body.target_ip = ti;
+  const tp = Number($('#targetPort').value);
+  if (tp && tp !== cfg.target_port) body.target_port = tp;
+  const nid = Number($('#nodeId').value);
+  if (!Number.isNaN(nid) && $('#nodeId').value !== '' && nid !== cfg.node_id) body.node_id = nid;
+  const et = Number($('#edgeTier').value);
+  if (et !== cfg.edge_tier && !(et === 2 && (cfg.edge_tier === null || cfg.edge_tier === undefined))) body.edge_tier = et;
+  const ch = Number($('#csiChannel').value);
+  const curCh = (cfg.csi_channel === null || cfg.csi_channel === undefined) ? 0 : Number(cfg.csi_channel);
+  if (ch !== curCh) body.csi_channel = ch;
+  if (!Object.keys(body).length) { toast('Немає змін', ''); return; }
+  if (!confirm('Записати зміни та перезавантажити вузол?\n' + JSON.stringify(body))) return;
+  const r = await jpost('api/config', body);
+  if (r.ok) {
+    toast('Збережено: ' + (r.data.note || 'ok'), 'ok');
+    setTimeout(() => { loadStatus(); loadConfig(); }, 9000);
+  } else {
+    toast('Помилка: ' + (r.data.error || r.data.note || r.status), 'err');
+  }
+}
+
+document.querySelectorAll('#ledModes button').forEach(b => b.addEventListener('click', () => selectLed(Number(b.dataset.mode))));
+$('#br').addEventListener('input', () => { $('#brOut').textContent = $('#br').value; });
+$('#ledApply').addEventListener('click', applyLed);
+$('#wifiApply').addEventListener('click', applyWifi);
+$('#netApply').addEventListener('click', applyNet);
+$('#reload').addEventListener('click', () => { loadInfo(); loadStatus(); loadConfig(); });
+
+loadInfo().then(loadStatus).then(loadConfig);
+</script>
+</body>
+</html>

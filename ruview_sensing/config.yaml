@@ -1,8 +1,8 @@
 name: RuView WiFi Sensing
-version: "0.9.10"
+version: "0.10.0"
 slug: ruview_sensing
-description: RuView sensing server - receives CSI from ESP32 nodes and publishes presence, motion, vitals and semantic states to Home Assistant via MQTT auto-discovery
-url: https://github.com/ruvnet/RuView
+description: RuView sensing server - receives CSI from ESP32 nodes, publishes presence/motion/vitals to Home Assistant via MQTT, and includes an Ingress Node Settings UI (Wi-Fi, LED, NVS) with MQTT LED controls
+url: https://github.com/Anatoli4-dot/RuView_HA
 arch:
   - amd64
   - aarch64
@@ -10,6 +10,10 @@ startup: application
 boot: auto
 init: false
 host_network: true
+ingress: true
+ingress_port: 8099
+panel_title: RuView Node
+panel_icon: mdi:wifi-cog
 webui: "http://[HOST]:[PORT:3000]/ui/index.html"
 options:
   api_token: ""
@@ -20,6 +24,9 @@ options:
   mqtt_port: 1883
   mqtt_username: ""
   mqtt_password: ""
+  node_ip: "192.168.0.53"
+  ota_psk: ""
+  node_mqtt_led: true
   privacy_mode: false
   log_level: info
 schema:
@@ -32,5 +39,8 @@ schema:
   mqtt_username: str?
   mqtt_password: password?
   mqtt_client_id: str?
+  node_ip: str?
+  ota_psk: password?
+  node_mqtt_led: bool
   privacy_mode: bool
   log_level: list(trace|debug|info|notice|warning|error|fatal)

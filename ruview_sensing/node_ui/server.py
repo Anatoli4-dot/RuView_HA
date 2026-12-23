@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Web UI & optional MQTT LED bridge for RuView ESP32 node settings.
+
+Works in two modes:
+1. Inside the Home Assistant add-on (via HA Ingress on 0.0.0.0:8099), reading
+   RUVIEW_NODE_IP, RUVIEW_OTA_PSK and MQTT_* from environment variables.
+2. Standalone on a Mac/PC (stdlib only unless MQTT is enabled), reading the
+   OTA PSK from ~/.ruview-ota-psk (or RUVIEW_OTA_PSK_FILE / --psk-file).
+
+Proxies authenticated requests to the ESP32 node's HTTP API on port 8032:
+    GET  api/info     -> local server info (node_ip, psk_configured, mqtt)
+    GET  api/status   -> node GET  /ota/status   (no auth)
+    GET  api/config   -> node GET  /config       (Bearer <ota-psk>)
+    POST api/config   -> node POST /config       (Bearer <ota-psk>)
+
+The OTA PSK is never sent to the browser.
+
+When MQTT_HOST is set (and paho-mqtt is installed) together with node_ip and
+ota_psk, a background thread publishes Home Assistant MQTT auto-discovery
+entities for the node's onboard WS2812 LED:
+    - select: led_mode (off / steady / flicker)
+    - number: led_brightness (0..100 %)
+so LED brightness and mode can be controlled from HA dashboards & automations.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NODE_HTTP_PORT = 8032
+
+MODE_INT_TO_NAME = {0: "off", 1: "steady", 2: "flicker"}
+MODE_NAME_TO_INT = {v: k for k, v in MODE_INT_TO_NAME.items()}
+
+
+def is_valid_psk(value):
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(c in "0123456789abcdefABCDEF" for c in value)
+    )
+
+
+def load_psk(env_value, psk_file):
+    """Return valid 64-hex PSK string, or None if not configured."""
+    if env_value:
+        val = env_value.strip()
+        if is_valid_psk(val):
+            return val
+        sys.stderr.write("[node-ui] WARN: RUVIEW_OTA_PSK must be 64 hex chars; ignoring\n")
+        return None
+    if not psk_file:
+        return None
+    p = Path(psk_file).expanduser()
+    try:
+        val = p.read_text().strip()
+    except OSError:
+        return None
+    if not is_valid_psk(val):
+        sys.stderr.write(f"[node-ui] WARN: OTA PSK file {p} must contain 64 hex chars\n")
+        return None
+    return val
+
+
+def node_request(node, psk, method, path, body=None, timeout=25):
+    """Returns (http_status, body_bytes, error_text_or_None)."""
+    if not node:
+        return 400, b"", "node_ip is not configured"
+    url = f"http://{node}:{NODE_HTTP_PORT}{path}"
+    data = body if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if psk:
+        req.add_header("Authorization", "Bearer " + psk)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(), None
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), None
+    except Exception as e:  # noqa: BLE001 - report to UI, never crash
+        return 502, b"", str(e)
+
+
+class MqttLedBridge:
+    """Publishes HA MQTT auto-discovery for ESP32 LED mode and brightness."""
+
+    def __init__(self, node, psk, host, port, username, password, prefix="homeassistant",
+                 client_id_prefix="ruview-node"):
+        self.node = node
+        self.psk = psk
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.prefix = prefix.rstrip("/")
+        safe_ip = re.sub(r"[^a-zA-Z0-9]+", "_", node).strip("_") or "node"
+        self.dev_id = f"{client_id_prefix}_{safe_ip}"
+        self.base = f"{self.prefix}/ruview_node/{self.dev_id}"
+        self.avail_topic = f"{self.base}/availability"
+        self.mode_state_topic = f"{self.base}/led_mode/state"
+        self.mode_cmd_topic = f"{self.base}/led_mode/set"
+        self.br_state_topic = f"{self.base}/led_brightness/state"
+        self.br_cmd_topic = f"{self.base}/led_brightness/set"
+        self.client = None
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.enabled = False
+
+    def start(self):
+        if not (self.node and self.psk and self.host):
+            return False
+        try:
+            import paho.mqtt.client as mqtt  # type: ignore
+        except ImportError:
+            sys.stderr.write("[node-ui] MQTT LED bridge disabled: paho-mqtt not installed\n")
+            return False
+
+        try:
+            self.client = mqtt.Client(client_id=f"{self.dev_id}_ui", clean_session=True)
+        except TypeError:
+            # paho-mqtt v2 API
+            self.client = mqtt.Client(
+                mqtt.CallbackAPIVersion.VERSION1,
+                client_id=f"{self.dev_id}_ui",
+                clean_session=True,
+            )
+
+        if self.username:
+            self.client.username_pw_set(self.username, self.password or "")
+        self.client.will_set(self.avail_topic, "offline", qos=1, retain=True)
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
+
+        t = threading.Thread(target=self._run_loop, name="mqtt-led-bridge", daemon=True)
+        t.start()
+        self.enabled = True
+        return True
+
+    def stop(self):
+        self.stop_event.set()
+        if self.client is not None:
+            try:
+                self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
+                self.client.loop_stop()
+                self.client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _run_loop(self):
+        connected = False
+        while not self.stop_event.is_set():
+            if not connected:
+                try:
+                    self.client.connect(self.host, self.port, keepalive=60)
+                    self.client.loop_start()
+                    connected = True
+                    sys.stderr.write(
+                        f"[node-ui] MQTT LED bridge connected -> {self.host}:{self.port} ({self.node})\n"
+                    )
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write(f"[node-ui] MQTT LED bridge connect error: {e}\n")
+                    self.stop_event.wait(10)
+                    continue
+            self.poll_and_publish()
+            self.stop_event.wait(30)
+
+    def _on_connect(self, client, userdata, flags, rc):
+        if rc != 0:
+            sys.stderr.write(f"[node-ui] MQTT LED bridge refused connection rc={rc}\n")
+            return
+        self._publish_discovery(client)
+        client.subscribe([(self.mode_cmd_topic, 1), (self.br_cmd_topic, 1)])
+        self.poll_and_publish()
+
+    def _publish_discovery(self, client):
+        device = {
+            "identifiers": [self.dev_id],
+            "name": f"RuView Node Settings ({self.node})",
+            "manufacturer": "RuView",
+            "model": "ESP32-S3 CSI Node",
+        }
+        select_cfg = {
+            "name": "LED Mode",
+            "unique_id": f"{self.dev_id}_led_mode",
+            "object_id": f"{self.dev_id}_led_mode",
+            "options": ["off", "steady", "flicker"],
+            "state_topic": self.mode_state_topic,
+            "command_topic": self.mode_cmd_topic,
+            "availability_topic": self.avail_topic,
+            "icon": "mdi:led-variant-on",
+            "entity_category": "config",
+            "device": device,
+        }
+        num_cfg = {
+            "name": "LED Brightness",
+            "unique_id": f"{self.dev_id}_led_brightness",
+            "object_id": f"{self.dev_id}_led_brightness",
+            "min": 0,
+            "max": 100,
+            "step": 1,
+            "unit_of_measurement": "%",
+            "mode": "slider",
+            "state_topic": self.br_state_topic,
+            "command_topic": self.br_cmd_topic,
+            "availability_topic": self.avail_topic,
+            "icon": "mdi:brightness-6",
+            "entity_category": "config",
+            "device": device,
+        }
+        client.publish(
+            f"{self.prefix}/select/{self.dev_id}/led_mode/config",
+            json.dumps(select_cfg),
+            qos=1,
+            retain=True,
+        )
+        client.publish(
+            f"{self.prefix}/number/{self.dev_id}/led_brightness/config",
+            json.dumps(num_cfg),
+            qos=1,
+            retain=True,
+        )
+
+    def _on_message(self, client, userdata, msg):
+        payload = msg.payload.decode("utf-8", "replace").strip()
+        if msg.topic == self.mode_cmd_topic:
+            if payload not in MODE_NAME_TO_INT:
+                sys.stderr.write(f"[node-ui] Ignoring unknown led_mode: {payload!r}\n")
+                return
+            st, _, err = node_request(
+                self.node,
+                self.psk,
+                "POST",
+                "/config",
+                json.dumps({"led_mode": MODE_NAME_TO_INT[payload]}).encode("utf-8"),
+                timeout=10,
+            )
+            if not err and st < 400:
+                client.publish(self.mode_state_topic, payload, qos=1, retain=True)
+            else:
+                sys.stderr.write(f"[node-ui] Failed to set led_mode={payload}: status={st} err={err}\n")
+        elif msg.topic == self.br_cmd_topic:
+            try:
+                val = int(round(float(payload)))
+            except ValueError:
+                return
+            val = max(0, min(100, val))
+            st, _, err = node_request(
+                self.node,
+                self.psk,
+                "POST",
+                "/config",
+                json.dumps({"led_brightness": val}).encode("utf-8"),
+                timeout=10,
+            )
+            if not err and st < 400:
+                client.publish(self.br_state_topic, str(val), qos=1, retain=True)
+            else:
+                sys.stderr.write(f"[node-ui] Failed to set led_brightness={val}: status={st} err={err}\n")
+
+    def notify_config_update(self, cfg_dict):
+        """Immediately push LED state to MQTT after a Web UI change."""
+        if not self.client or not isinstance(cfg_dict, dict):
+            return
+        try:
+            if "led_mode" in cfg_dict and cfg_dict["led_mode"] is not None:
+                name = MODE_INT_TO_NAME.get(int(cfg_dict["led_mode"]))
+                if name:
+                    self.client.publish(self.mode_state_topic, name, qos=1, retain=True)
+            if "led_brightness" in cfg_dict and cfg_dict["led_brightness"] is not None:
+                self.client.publish(
+                    self.br_state_topic, str(int(cfg_dict["led_brightness"])), qos=1, retain=True
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def poll_and_publish(self):
+        if not self.client:
+            return
+        with self.lock:
+            st, body, err = node_request(self.node, self.psk, "GET", "/config", timeout=8)
+            if err or st >= 400:
+                self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
+                return
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+                cfg = data.get("config", data)
+            except Exception:  # noqa: BLE001
+                self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
+                return
+            self.client.publish(self.avail_topic, "online", qos=1, retain=True)
+            mode_val = cfg.get("led_mode")
+            mode_val = 2 if mode_val is None else int(mode_val)
+            br_val = cfg.get("led_brightness")
+            br_val = 100 if br_val is None else int(br_val)
+            if mode_val in MODE_INT_TO_NAME:
+                self.client.publish(self.mode_state_topic, MODE_INT_TO_NAME[mode_val], qos=1, retain=True)
+            self.client.publish(self.br_state_topic, str(br_val), qos=1, retain=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    node = "192.168.0.53"
+    psk_env = ""
+    psk_file = ""
+    psk = None
+    mqtt_bridge = None
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[node-ui] " + (fmt % args) + "\n")
+
+    def _current_psk(self):
+        if self.psk is None:
+            self.psk = load_psk(self.psk_env, self.psk_file)
+        return self.psk
+
+    def _send(self, status, body, ctype="application/json; charset=utf-8"):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status, obj):
+        self._send(status, json.dumps(obj, ensure_ascii=False))
+
+    def _normalize_path(self):
+        path = self.path.split("?", 1)[0]
+        # Strip leading slashes so relative and ingress-prefixed requests map cleanly.
+        return "/" + path.lstrip("/")
+
+    def do_GET(self):
+        path = self._normalize_path()
+        if path in ("/", "/index.html"):
+            try:
+                self._send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+            except OSError as e:
+                self._json(500, {"error": f"index.html missing: {e}"})
+            return
+        if path == "/api/info":
+            self._json(200, {
+                "node_ip": self.node,
+                "node_port": NODE_HTTP_PORT,
+                "psk_configured": bool(self._current_psk()),
+                "mqtt_led_bridge": bool(self.mqtt_bridge and self.mqtt_bridge.enabled),
+            })
+            return
+        if path == "/api/status":
+            st, body, err = node_request(self.node, None, "GET", "/ota/status", timeout=5)
+            if err:
+                self._json(502, {"error": f"node {self.node}:{NODE_HTTP_PORT} unreachable: {err}"})
+                return
+            self._send(st, body)
+            return
+        if path == "/api/config":
+            psk = self._current_psk()
+            if not psk:
+                self._json(400, {
+                    "error": "OTA PSK не задано. Вкажіть поле ota_psk у налаштуваннях add-on (Configuration → ota_psk) або файл ~/.ruview-ota-psk."
+                })
+                return
+            st, body, err = node_request(self.node, psk, "GET", "/config", timeout=8)
+            if err:
+                self._json(502, {"error": f"node {self.node}:{NODE_HTTP_PORT} unreachable: {err}"})
+                return
+            self._send(st, body)
+            return
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = self._normalize_path()
+        if path != "/api/config":
+            self._json(404, {"error": "not found"})
+            return
+        psk = self._current_psk()
+        if not psk:
+            self._json(400, {
+                "error": "OTA PSK не задано. Вкажіть поле ota_psk у налаштуваннях add-on (Configuration → ota_psk)."
+            })
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(min(length, 8192))
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("JSON object expected")
+        except Exception as e:  # noqa: BLE001
+            self._json(400, {"error": f"bad JSON body: {e}"})
+            return
+
+        st, body, err = node_request(
+            self.node, psk, "POST", "/config", json.dumps(payload).encode("utf-8"), timeout=30
+        )
+        if err:
+            self._json(502, {
+                "error": f"no response from node {self.node}: {err}",
+                "maybe_rebooting": True,
+            })
+            return
+        try:
+            obj = json.loads(body.decode("utf-8") or "{}")
+        except Exception:  # noqa: BLE001
+            obj = {"raw": body.decode("utf-8", "replace")}
+        if st >= 400:
+            obj.setdefault("error", obj.get("raw", f"HTTP {st}"))
+        elif self.mqtt_bridge and ("led_mode" in payload or "led_brightness" in payload):
+            self.mqtt_bridge.notify_config_update(payload)
+        self._json(st, obj)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="RuView node settings web UI")
+    ap.add_argument("--node", default=os.environ.get("RUVIEW_NODE_IP", "192.168.0.53"),
+                    help="node IP (default 192.168.0.53 or RUVIEW_NODE_IP)")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("RUVIEW_NODE_UI_PORT", "8099")),
+                    help="HTTP listen port (default 8099)")
+    ap.add_argument("--bind", default=os.environ.get("RUVIEW_NODE_UI_BIND", "127.0.0.1"),
+                    help="bind address (default 127.0.0.1)")
+    ap.add_argument("--psk-file", default=os.environ.get("RUVIEW_OTA_PSK_FILE", ""),
+                    help="OTA PSK file (optional; overrides default ~/.ruview-ota-psk)")
+    args = ap.parse_args()
+
+    Handler.node = (args.node or "").strip()
+    Handler.psk_env = os.environ.get("RUVIEW_OTA_PSK", "")
+    Handler.psk_file = args.psk_file or str(Path.home() / ".ruview-ota-psk")
+    Handler.psk = load_psk(Handler.psk_env, Handler.psk_file)
+
+    mqtt_host = os.environ.get("MQTT_HOST", "").strip()
+    mqtt_port = int(os.environ.get("MQTT_PORT", "1883") or "1883")
+    mqtt_user = os.environ.get("MQTT_USERNAME", "")
+    mqtt_pass = os.environ.get("MQTT_PASSWORD", "")
+    mqtt_prefix = os.environ.get("MQTT_PREFIX", "homeassistant")
+    mqtt_enabled = os.environ.get("RUVIEW_NODE_MQTT_LED", "1").lower() not in ("0", "false", "no")
+
+    bridge = None
+    if mqtt_enabled and mqtt_host and Handler.node and Handler.psk:
+        bridge = MqttLedBridge(
+            node=Handler.node,
+            psk=Handler.psk,
+            host=mqtt_host,
+            port=mqtt_port,
+            username=mqtt_user,
+            password=mqtt_pass,
+            prefix=mqtt_prefix,
+        )
+        bridge.start()
+        Handler.mqtt_bridge = bridge
+
+    srv = ThreadingHTTPServer((args.bind, args.port), Handler)
+    sys.stderr.write(
+        f"[node-ui] listening on http://{args.bind}:{args.port}/ "
+        f"(node={Handler.node}:{NODE_HTTP_PORT}, psk={'ok' if Handler.psk else 'missing'}, "
+        f"mqtt_led={'on' if (bridge and bridge.enabled) else 'off'})\n"
+    )
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if bridge:
+            bridge.stop()
+
+
+if __name__ == "__main__":
+    main()

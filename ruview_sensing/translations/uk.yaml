@@ -1,0 +1,53 @@
+configuration:
+  api_token:
+    name: API-токен сервера
+    description: >-
+      Bearer-токен для /api/v1/* і веб-UI на порту 3000. Якщо залишити
+      порожнім, увімкнеться режим без автентифікації (RUVIEW_ALLOW_UNAUTHENTICATED=1).
+  udp_allow:
+    name: Дозволені джерела CSI (CIDR)
+    description: IP-адреси або підмережі, з яких приймаються UDP-пакети CSI (через кому).
+  udp_port:
+    name: UDP-порт CSI
+    description: Має збігатися з target_port на платі ESP32 (типово 5005).
+  allowed_hosts:
+    name: Дозволені хости для веб-UI
+    description: >-
+      Список Host-заголовків через кому (наприклад, IP Home Assistant), без них
+      сервер відповідає 421 Misdirected Request на http://<IP>:3000/ui/.
+  mqtt_host:
+    name: MQTT-брокер
+    description: >-
+      Для Mosquitto add-on залишайте 127.0.0.1 (через host_network: true сервер
+      відхиляє plaintext MQTT на core-mosquitto).
+  mqtt_port:
+    name: MQTT-порт
+    description: Порт брокера Mosquitto (типово 1883).
+  mqtt_username:
+    name: MQTT-логін
+    description: Ім'я користувача з налаштувань Mosquitto broker.
+  mqtt_password:
+    name: MQTT-пароль
+    description: Пароль користувача Mosquitto broker.
+  mqtt_client_id:
+    name: MQTT Client ID (необов'язково)
+    description: Зафіксувати префікс ID пристроїв у Home Assistant (інакше створюється автоматично в /data).
+  node_ip:
+    name: IP плати ESP32 (Node Settings)
+    description: Локальна адреса вузла для панелі налаштувань Wi-Fi, LED і NVS (порт 8032).
+  ota_psk:
+    name: OTA PSK плати (64 hex)
+    description: >-
+      Ключ авторизації Bearer для http://<node_ip>:8032/config (той самий, що в
+      ~/.ruview-ota-psk). Без нього панель показує лише статус, а зміна Wi-Fi/LED недоступна.
+  node_mqtt_led:
+    name: Керування LED через MQTT
+    description: >-
+      Створити в Home Assistant сутності LED Mode (select) і LED Brightness (number 0–100%)
+      для автоматизацій. Потребує node_ip та ota_psk.
+  privacy_mode:
+    name: Режим приватності
+    description: Приховати біометричні сутності (пульс і дихання).
+  log_level:
+    name: Рівень логів
+    description: Деталізація журналу add-on.

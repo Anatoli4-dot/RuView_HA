@@ -4,18 +4,22 @@
 версія v0.9.6-beta.1) як контейнер Home Assistant OS і публікує дані в Home Assistant
 через MQTT auto-discovery.
 
-> **Версія 0.9.10 (виправлено `person_count`).** У теку add-on покладено
-> перезібраний бінарник `sensing-server` (той самий 0.3.5, одна зміна в
-> MQTT-мості): HA-сутність `person_count` береться з `estimated_persons` (оцінка
-> кількості людей у кімнаті, обмежена 4 — як `EDGE_MAX_PERSONS` у прошивці), а не
-> з довжини масиву `persons[]` трекера поз. На одній ESP32 трекер тримає старі
-> Tentative/Active треки ще кілька тіків після зникнення детекції, тому `persons[]`
-> міг містити 3–11 «фантомів», і HA показував 4–5 персон, коли в кімнаті одна
-> людина. Патч: `ha-addon/patches/mqtt-bridge-person-count.patch`.
->
-> Оновлення з 0.9.9: скопіюйте в `/addons/ruview_sensing` на HA OS теку
-> `ruview_sensing` цілком (тепер там ще й файл `sensing-server`, ~7,8 МБ) →
-> **Check for updates** → **Update** (або **Rebuild**) → **Start**.
+> **Версія 0.10.0:**
+> - **Панель налаштувань плати всередині Home Assistant (HA Ingress):** у бічному
+>   меню HA з'являється пункт **RuView Node** (порт `8099`) — керування
+>   світлодіодом (`led_mode` / `led_brightness`), безпечна зміна **Wi‑Fi** (trial
+>   із авто-відкатом), `target_ip`/`port`, `node_id`, `edge_tier`, `csi_channel`
+>   та перегляд усіх ключів NVS. Потрібно задати `node_ip` і `ota_psk` у вкладці
+>   **Configuration**.
+> - **MQTT-сутності для LED:** при `node_mqtt_led: true` створюються `select`
+>   (`LED Mode`: `off`/`steady`/`flicker`) і `number` (`LED Brightness`: `0–100%`)
+>   — можна керувати з дашборду й автоматизацій HA.
+> - **Виправлено сумісність з `amd64`:** патчений `sensing-server` (фікс
+>   `person_count`) встановлюється лише на `aarch64`, на `amd64` лишається
+>   офіційний бінарник замість падіння з `exec format error`.
+> - **Безпечний парсинг опцій через `jq`** (замість `sed`), явне попередження в
+>   логах при порожньому `api_token`, переклади опцій `translations/{uk,en}.yaml`.
+> - Патч `person_count`: `patches/mqtt-bridge-person-count.patch`.
 
 ```
 ESP32-S3 (CSI по UDP :5005) ──► цей add-on (sensing-server) ──► Mosquitto :1883 ──► Home Assistant (MQTT)
@@ -92,9 +96,18 @@ HTTP server listening on 0.0.0.0:3000
 Чому не `ingress` HA, як в інших add-on: UI RuView використовує абсолютні шляхи
 `/api/v1/...` від кореня хоста і WebSocket на окремому порту 3001, тому за
 HA-префіксом `/api/hassio_ingress/<token>/` він не працює (upstream-обмеження).
-- **Налаштування плати (LED, Wi‑Fi):** окрема локальна панель `node-ui/` на Mac
-  (`node-ui/start.command` → `http://localhost:8790/`), бо офіційний UI сервера
-  керує лише сервером.
+- **Налаштування плати (Wi‑Fi, LED, NVS) прямо в Home Assistant:** пункт
+  **RuView Node** у бічному меню HA (працює через HA Ingress на порту `8099`,
+  тому відкривається як по HTTP, так і по HTTPS). Задайте `node_ip` (типово
+  `192.168.0.53`) і `ota_psk` (64 hex-символи з `~/.ruview-ota-psk`) у вкладці
+  **Configuration** add-on.
+- **Керування LED в автоматизаціях HA:** за увімкненого `node_mqtt_led: true`
+  (і заданих `node_ip` + `ota_psk`) у HA з'являється пристрій
+  `RuView Node Settings (<node_ip>)` із сутностями `LED Mode` (`select`) і
+  `LED Brightness` (`number`, 0–100%).
+- **Резервний окремий запуск на Mac:** `node-ui/start.command` (або
+  `/usr/bin/python3 node-ui/server.py --node 192.168.0.53 --port 8790`) →
+  відкрити **`http://localhost:8790/`** (потрібен `~/.ruview-ota-psk` на Mac).
 
 ## Опції add-on
 
@@ -109,6 +122,9 @@ HA-префіксом `/api/hassio_ingress/<token>/` він не працює (u
 | `mqtt_username` | — | логін MQTT (з Mosquitto add-on) |
 | `mqtt_password` | — | пароль MQTT |
 | `mqtt_client_id` | авто (`/data/mqtt_client_id`) | префікс ID пристроїв у HA; задайте, щоб зафіксувати |
+| `node_ip` | `192.168.0.53` | IP-адреса плати ESP32 (порт `8032`) для панелі **RuView Node** |
+| `ota_psk` | `""` (порожній) | 64 hex-ключ `Bearer` для `http://<node_ip>:8032/config` (той самий, що `~/.ruview-ota-psk`) |
+| `node_mqtt_led` | `true` | публікувати в HA сутності `LED Mode` і `LED Brightness` через MQTT |
 | `privacy_mode` | `false` | `true` — приховати HR/BR/позу (13 сутностей замість 15) |
 | `log_level` | `info` | `trace/debug/info/notice/warning/error/fatal` |
 

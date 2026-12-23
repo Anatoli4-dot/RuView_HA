@@ -1,0 +1,53 @@
+configuration:
+  api_token:
+    name: Server API Token
+    description: >-
+      Bearer token for /api/v1/* and the web UI on port 3000. Leaving it empty
+      enables RUVIEW_ALLOW_UNAUTHENTICATED=1.
+  udp_allow:
+    name: Allowed CSI Sources (CIDR)
+    description: Comma-separated IP addresses or subnets allowed to send CSI UDP frames.
+  udp_port:
+    name: CSI UDP Port
+    description: Must match target_port configured on the ESP32 node (default 5005).
+  allowed_hosts:
+    name: Allowed Web UI Hosts
+    description: >-
+      Comma-separated Host header allowlist (e.g. Home Assistant IP). Without it
+      the server returns 421 Misdirected Request on http://<IP>:3000/ui/.
+  mqtt_host:
+    name: MQTT Broker Host
+    description: >-
+      Keep 127.0.0.1 for the Mosquitto add-on (with host_network: true the server
+      refuses plaintext MQTT to core-mosquitto).
+  mqtt_port:
+    name: MQTT Port
+    description: Mosquitto broker port (default 1883).
+  mqtt_username:
+    name: MQTT Username
+    description: Username configured in the Mosquitto broker add-on.
+  mqtt_password:
+    name: MQTT Password
+    description: Password configured in the Mosquitto broker add-on.
+  mqtt_client_id:
+    name: MQTT Client ID (optional)
+    description: Pin the HA device ID prefix (auto-generated in /data if empty).
+  node_ip:
+    name: ESP32 Node IP (Node Settings)
+    description: Local IP of the ESP32 node for the Wi-Fi, LED and NVS panel (port 8032).
+  ota_psk:
+    name: Node OTA PSK (64 hex)
+    description: >-
+      Bearer key for http://<node_ip>:8032/config (same value as ~/.ruview-ota-psk).
+      Required to read/change Wi-Fi, LED and NVS settings.
+  node_mqtt_led:
+    name: Expose LED via MQTT
+    description: >-
+      Publish Home Assistant select (LED Mode) and number (LED Brightness 0-100%)
+      entities for dashboards and automations. Requires node_ip and ota_psk.
+  privacy_mode:
+    name: Privacy Mode
+    description: Hide biometric entities (heart rate and breathing rate).
+  log_level:
+    name: Log Level
+    description: Add-on log verbosity.

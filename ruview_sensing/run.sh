@@ -1,33 +1,34 @@
 #!/bin/sh
-# RuView sensing-server launcher for Home Assistant OS (local add-on).
-# Reads the flat add-on options JSON written by Home Assistant to
-# /data/options.json (no jq/python needed in the image) and execs the
-# official sensing-server binary.
+# RuView sensing-server + Node Settings UI (HA Ingress & MQTT LED) launcher.
+# Reads add-on options from /data/options.json using jq (safe for special
+# characters in passwords and tokens).
 set -eu
 
 OPTIONS="/data/options.json"
 
-# String option: "key": "value"  ->  value
-opt() {
-    sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$OPTIONS" | head -n 1
-}
+if [ ! -f "$OPTIONS" ]; then
+    echo "[ruview] WARN: $OPTIONS not found, using defaults"
+    OPTIONS="/dev/null"
+fi
 
-# Number / boolean option: "key": 5005  ->  5005
-opt_raw() {
-    sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*\([^,}]*\).*/\1/p' "$OPTIONS" | head -n 1 | tr -d ' \t"'
+opt() {
+    jq -r --arg k "$1" 'if has($k) and .[$k] != null then (.[$k] | tostring) else "" end' "$OPTIONS" 2>/dev/null || echo ""
 }
 
 API_TOKEN="$(opt api_token)"
 UDP_ALLOW="$(opt udp_allow)"
-UDP_PORT="$(opt_raw udp_port)"
+UDP_PORT="$(opt udp_port)"
 MQTT_HOST="$(opt mqtt_host)"
-MQTT_PORT="$(opt_raw mqtt_port)"
+MQTT_PORT="$(opt mqtt_port)"
 MQTT_USER="$(opt mqtt_username)"
 MQTT_PASS="$(opt mqtt_password)"
 MQTT_CLIENT_ID="$(opt mqtt_client_id)"
-PRIVACY="$(opt_raw privacy_mode)"
+PRIVACY="$(opt privacy_mode)"
 LOG_LEVEL="$(opt log_level)"
 ALLOWED_HOSTS="$(opt allowed_hosts)"
+NODE_IP="$(opt node_ip)"
+OTA_PSK="$(opt ota_psk)"
+NODE_MQTT_LED="$(opt node_mqtt_led)"
 
 # The sensing-server refuses plaintext MQTT to any non-localhost host, and this
 # add-on runs with host_network: true, so the Mosquitto add-on is reachable on
@@ -49,7 +50,36 @@ fi
 if [ -n "$API_TOKEN" ]; then
     export RUVIEW_API_TOKEN="$API_TOKEN"
 else
+    echo "[ruview] WARN: api_token is empty — enabling RUVIEW_ALLOW_UNAUTHENTICATED=1 on port 3000"
     export RUVIEW_ALLOW_UNAUTHENTICATED=1
+fi
+
+# Start the embedded Node Settings UI (HA Ingress on port 8099) and optional
+# MQTT LED mode/brightness entities.
+NODE_UI_PID=""
+cleanup() {
+    if [ -n "$NODE_UI_PID" ] && kill -0 "$NODE_UI_PID" 2>/dev/null; then
+        kill "$NODE_UI_PID" 2>/dev/null || true
+        wait "$NODE_UI_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup INT TERM EXIT
+
+if [ -f /app/node_ui/server.py ]; then
+    export RUVIEW_NODE_IP="${NODE_IP:-192.168.0.53}"
+    export RUVIEW_OTA_PSK="$OTA_PSK"
+    export RUVIEW_NODE_UI_BIND="0.0.0.0"
+    export RUVIEW_NODE_UI_PORT="8099"
+    export MQTT_HOST="$MQTT_HOST"
+    export MQTT_PORT="${MQTT_PORT:-1883}"
+    export MQTT_USERNAME="$MQTT_USER"
+    export MQTT_PREFIX="homeassistant"
+    export RUVIEW_NODE_MQTT_LED="${NODE_MQTT_LED:-true}"
+    python3 /app/node_ui/server.py \
+        --node "${NODE_IP:-192.168.0.53}" \
+        --bind 0.0.0.0 \
+        --port 8099 &
+    NODE_UI_PID=$!
 fi
 
 set -- /app/sensing-server \
@@ -73,4 +103,6 @@ if [ -n "$MQTT_CLIENT_ID" ]; then set -- "$@" --mqtt-client-id "$MQTT_CLIENT_ID"
 if [ "$PRIVACY" = "true" ]; then set -- "$@" --privacy-mode; fi
 
 echo "[ruview] starting: $*"
-exec "$@"
+"$@" &
+SERVER_PID=$!
+wait "$SERVER_PID"
