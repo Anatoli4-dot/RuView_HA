@@ -112,7 +112,9 @@ class MqttLedBridge:
         self.br_cmd_topic = f"{self.base}/led_brightness/set"
         self.client = None
         self.stop_event = threading.Event()
+        self.poll_event = threading.Event()
         self.lock = threading.Lock()
+        self.last_err = None
         self.enabled = False
 
     def start(self):
@@ -147,6 +149,7 @@ class MqttLedBridge:
 
     def stop(self):
         self.stop_event.set()
+        self.poll_event.set()
         if self.client is not None:
             try:
                 self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
@@ -171,7 +174,8 @@ class MqttLedBridge:
                     self.stop_event.wait(10)
                     continue
             self.poll_and_publish()
-            self.stop_event.wait(30)
+            self.poll_event.wait(30)
+            self.poll_event.clear()
 
     def _on_connect(self, client, userdata, flags, rc):
         if rc != 0:
@@ -179,7 +183,8 @@ class MqttLedBridge:
             return
         self._publish_discovery(client)
         client.subscribe([(self.mode_cmd_topic, 1), (self.br_cmd_topic, 1)])
-        self.poll_and_publish()
+        # Trigger an immediate poll from the worker thread (do not block Paho loop).
+        self.poll_event.set()
 
     def _publish_discovery(self, client):
         device = {
@@ -282,20 +287,35 @@ class MqttLedBridge:
         except Exception:  # noqa: BLE001
             pass
 
+    def _log_poll_err(self, msg):
+        if msg != self.last_err:
+            self.last_err = msg
+            sys.stderr.write(f"[node-ui] MQTT LED poll failed ({self.node}:{NODE_HTTP_PORT}): {msg}\n")
+
     def poll_and_publish(self):
         if not self.client:
             return
         with self.lock:
             st, body, err = node_request(self.node, self.psk, "GET", "/config", timeout=8)
-            if err or st >= 400:
+            if err:
+                self._log_poll_err(err)
+                self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
+                return
+            if st >= 400:
+                snippet = body.decode("utf-8", "replace").strip()[:160]
+                self._log_poll_err(f"HTTP {st} {snippet}")
                 self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
                 return
             try:
                 data = json.loads(body.decode("utf-8") or "{}")
                 cfg = data.get("config", data)
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                self._log_poll_err(f"bad JSON: {e}")
                 self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
                 return
+            if self.last_err is not None:
+                sys.stderr.write(f"[node-ui] MQTT LED poll recovered ({self.node}:{NODE_HTTP_PORT})\n")
+                self.last_err = None
             self.client.publish(self.avail_topic, "online", qos=1, retain=True)
             mode_val = cfg.get("led_mode")
             mode_val = 2 if mode_val is None else int(mode_val)
