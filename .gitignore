@@ -7,6 +7,8 @@
 !ruview_sensing/**
 !patches/
 !patches/**
+!.github/
+!.github/**
 .DS_Store
 **/.DS_Store
 __pycache__/

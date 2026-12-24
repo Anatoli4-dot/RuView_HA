@@ -1,0 +1,42 @@
+name: Build patched sensing-server (amd64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-amd64:
+    runs-on: ubuntu-latest
+    container: rust:1.89-bookworm
+    steps:
+      - name: Checkout RuView_HA
+        uses: actions/checkout@v4
+
+      - name: Checkout RuView upstream (ac57340 / v0.9.6-beta.1)
+        run: |
+          mkdir -p /tmp/ruview
+          git -C /tmp/ruview init
+          git -C /tmp/ruview remote add origin https://github.com/ruvnet/RuView.git
+          git -C /tmp/ruview fetch --depth 1 origin ac57340
+          git -C /tmp/ruview checkout --detach FETCH_HEAD
+          git -C /tmp/ruview apply "$GITHUB_WORKSPACE/patches/mqtt-bridge-person-count.patch"
+
+      - name: Run mqtt::bridge unit tests
+        run: |
+          cd /tmp/ruview/v2
+          cargo test --locked -p wifi-densepose-sensing-server --features mqtt --lib mqtt::bridge::tests
+
+      - name: Build release sensing-server (x86_64)
+        run: |
+          cd /tmp/ruview/v2
+          cargo build --locked --release -p wifi-densepose-sensing-server --features mqtt
+          strip target/release/sensing-server
+          cp target/release/sensing-server "$GITHUB_WORKSPACE/sensing-server-amd64"
+          ls -lh "$GITHUB_WORKSPACE/sensing-server-amd64"
+          file "$GITHUB_WORKSPACE/sensing-server-amd64" || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sensing-server-amd64
+          path: sensing-server-amd64
+          retention-days: 7
