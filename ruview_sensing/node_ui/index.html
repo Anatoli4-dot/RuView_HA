@@ -154,7 +154,7 @@
         <select id="edgeTier">
           <option value="0">0 — лише CSI</option>
           <option value="1">1 — базовий DSP</option>
-          <option value="2">2 — повний DSP</option>
+          <option value="2" selected>2 — повний DSP</option>
         </select>
       </div>
       <div class="field" style="flex:0 1 140px">
@@ -285,7 +285,7 @@ function fillForm() {
   if (cfg.target_ip) $('#targetIp').value = cfg.target_ip;
   if (cfg.target_port) $('#targetPort').value = cfg.target_port;
   if (cfg.node_id !== null && cfg.node_id !== undefined) { $('#nodeId').value = cfg.node_id; $('#nodeIdLabel').textContent = cfg.node_id; }
-  if (cfg.edge_tier !== null && cfg.edge_tier !== undefined) $('#edgeTier').value = String(cfg.edge_tier);
+  $('#edgeTier').value = (cfg.edge_tier === null || cfg.edge_tier === undefined) ? '2' : String(cfg.edge_tier);
   $('#csiChannel').value = (cfg.csi_channel === null || cfg.csi_channel === undefined) ? 0 : cfg.csi_channel;
 }
 
