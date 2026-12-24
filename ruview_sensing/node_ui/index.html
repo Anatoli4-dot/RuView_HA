@@ -165,6 +165,7 @@
     </div>
     <div class="actions">
       <button class="btn" id="netApply">Зберегти</button>
+      <button class="btn ghost" id="nodeReboot">Перезавантажити плату</button>
     </div>
   </section>
 
@@ -388,11 +389,23 @@ async function calAction(action, label, confirmMsg) {
   }
 }
 
+async function rebootNode() {
+  if (!confirm('Перезавантажити плату ESP32-S3 зараз?\n(Налаштування NVS не зміняться; калібрування потім відновиться автоматично.)')) return;
+  const r = await jpost('api/config', {reboot: true});
+  if (r.ok || r.data.maybe_rebooting) {
+    toast('Команду перезавантаження надіслано. Очікую плату…', 'ok');
+    setTimeout(() => { loadStatus(); loadConfig(); }, 9000);
+  } else {
+    toast('Помилка перезавантаження: ' + (r.data.error || r.status), 'err');
+  }
+}
+
 document.querySelectorAll('#ledModes button').forEach(b => b.addEventListener('click', () => selectLed(Number(b.dataset.mode))));
 $('#br').addEventListener('input', () => { $('#brOut').textContent = $('#br').value; });
 $('#ledApply').addEventListener('click', applyLed);
 $('#wifiApply').addEventListener('click', applyWifi);
 $('#netApply').addEventListener('click', applyNet);
+$('#nodeReboot').addEventListener('click', rebootNode);
 $('#calStart').addEventListener('click', () => calAction('start', 'старт'));
 $('#calStop').addEventListener('click', () => calAction('stop', 'стоп'));
 $('#calStatusBtn').addEventListener('click', loadCalibration);

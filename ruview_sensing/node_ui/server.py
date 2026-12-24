@@ -111,6 +111,7 @@ class MqttLedBridge:
         self.mode_cmd_topic = f"{self.base}/led_mode/set"
         self.br_state_topic = f"{self.base}/led_brightness/state"
         self.br_cmd_topic = f"{self.base}/led_brightness/set"
+        self.reboot_cmd_topic = f"{self.base}/reboot/press"
         self.client = None
         self.stop_event = threading.Event()
         self.poll_event = threading.Event()
@@ -183,7 +184,11 @@ class MqttLedBridge:
             sys.stderr.write(f"[node-ui] MQTT LED bridge refused connection rc={rc}\n")
             return
         self._publish_discovery(client)
-        client.subscribe([(self.mode_cmd_topic, 1), (self.br_cmd_topic, 1)])
+        client.subscribe([
+            (self.mode_cmd_topic, 1),
+            (self.br_cmd_topic, 1),
+            (self.reboot_cmd_topic, 1),
+        ])
         # Trigger an immediate poll from the worker thread (do not block Paho loop).
         self.poll_event.set()
 
@@ -228,9 +233,26 @@ class MqttLedBridge:
             qos=1,
             retain=True,
         )
+        reboot_cfg = {
+            "name": "Reboot Node",
+            "unique_id": f"{self.dev_id}_reboot",
+            "object_id": f"{self.dev_id}_reboot",
+            "command_topic": self.reboot_cmd_topic,
+            "availability_topic": self.avail_topic,
+            "device_class": "restart",
+            "entity_category": "config",
+            "icon": "mdi:restart",
+            "device": device,
+        }
         client.publish(
             f"{self.prefix}/number/{self.dev_id}/led_brightness/config",
             json.dumps(num_cfg),
+            qos=1,
+            retain=True,
+        )
+        client.publish(
+            f"{self.prefix}/button/{self.dev_id}/reboot/config",
+            json.dumps(reboot_cfg),
             qos=1,
             retain=True,
         )
@@ -271,6 +293,19 @@ class MqttLedBridge:
                 client.publish(self.br_state_topic, str(val), qos=1, retain=True)
             else:
                 sys.stderr.write(f"[node-ui] Failed to set led_brightness={val}: status={st} err={err}\n")
+        elif msg.topic == self.reboot_cmd_topic:
+            st, _, err = node_request(
+                self.node,
+                self.psk,
+                "POST",
+                "/config",
+                json.dumps({"reboot": True}).encode("utf-8"),
+                timeout=10,
+            )
+            if not err and st < 400:
+                sys.stderr.write(f"[node-ui] Reboot requested for node {self.node}\n")
+            else:
+                sys.stderr.write(f"[node-ui] Reboot request failed ({self.node}): status={st} err={err}\n")
 
     def notify_config_update(self, cfg_dict):
         """Immediately push LED state to MQTT after a Web UI change."""
