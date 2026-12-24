@@ -326,12 +326,208 @@ class MqttLedBridge:
             self.client.publish(self.br_state_topic, str(br_val), qos=1, retain=True)
 
 
+class RoomCountBridge:
+    """Architecture-independent MQTT publisher for honest room person count.
+
+    Upstream unpatched sensing-server (used on x86_64/amd64) publishes
+    `persons[].len()` to Home Assistant, which counts stale pose-tracker
+    ghosts (4-6+ with one person). This bridge polls the local server's
+    `/api/v1/sensing/latest` endpoint and publishes `estimated_persons`
+    (clamped to 0..4, forced to 0 when presence is false) to Home Assistant.
+    """
+
+    MAX_PERSONS = 4
+
+    def __init__(self, api_url, api_token, host, port, username, password,
+                 prefix="homeassistant", dev_id="ruview_room_occupancy",
+                 poll_interval=1.0):
+        self.api_url = api_url
+        self.api_token = api_token
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.prefix = prefix.rstrip("/")
+        self.dev_id = dev_id
+        self.poll_interval = poll_interval
+        self.base = f"{self.prefix}/ruview_room/{self.dev_id}"
+        self.avail_topic = f"{self.base}/availability"
+        self.count_state_topic = f"{self.base}/estimated_persons/state"
+        self.presence_state_topic = f"{self.base}/presence/state"
+        self.client = None
+        self.stop_event = threading.Event()
+        self.last_err = None
+        self.last_count = None
+        self.last_presence = None
+        self.last_publish_ts = 0.0
+        self.enabled = False
+
+    def start(self):
+        if not self.host:
+            return False
+        try:
+            import paho.mqtt.client as mqtt  # type: ignore
+        except ImportError:
+            sys.stderr.write("[node-ui] RoomCountBridge disabled: paho-mqtt not installed\n")
+            return False
+
+        try:
+            self.client = mqtt.Client(client_id=f"{self.dev_id}_bridge", clean_session=True)
+        except TypeError:
+            self.client = mqtt.Client(
+                mqtt.CallbackAPIVersion.VERSION1,
+                client_id=f"{self.dev_id}_bridge",
+                clean_session=True,
+            )
+        if self.username:
+            self.client.username_pw_set(self.username, self.password or "")
+        self.client.will_set(self.avail_topic, "offline", qos=1, retain=True)
+        self.client.on_connect = self._on_connect
+
+        t = threading.Thread(target=self._run_loop, name="room-count-bridge", daemon=True)
+        t.start()
+        self.enabled = True
+        return True
+
+    def stop(self):
+        self.stop_event.set()
+        if self.client is not None:
+            try:
+                self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
+                self.client.loop_stop()
+                self.client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_connect(self, client, userdata, flags, rc):
+        if rc != 0:
+            sys.stderr.write(f"[node-ui] RoomCountBridge MQTT refused rc={rc}\n")
+            return
+        device = {
+            "identifiers": [self.dev_id],
+            "name": "RuView Room Occupancy",
+            "manufacturer": "RuView",
+            "model": "Sensing Server (estimated_persons)",
+        }
+        count_cfg = {
+            "name": "Estimated Persons",
+            "unique_id": f"{self.dev_id}_estimated_persons",
+            "object_id": f"{self.dev_id}_estimated_persons",
+            "state_topic": self.count_state_topic,
+            "availability_topic": self.avail_topic,
+            "unit_of_measurement": "persons",
+            "state_class": "measurement",
+            "icon": "mdi:account-group",
+            "device": device,
+        }
+        pres_cfg = {
+            "name": "Room Presence",
+            "unique_id": f"{self.dev_id}_presence",
+            "object_id": f"{self.dev_id}_presence",
+            "state_topic": self.presence_state_topic,
+            "availability_topic": self.avail_topic,
+            "device_class": "occupancy",
+            "payload_on": "ON",
+            "payload_off": "OFF",
+            "device": device,
+        }
+        client.publish(
+            f"{self.prefix}/sensor/{self.dev_id}/estimated_persons/config",
+            json.dumps(count_cfg),
+            qos=1,
+            retain=True,
+        )
+        client.publish(
+            f"{self.prefix}/binary_sensor/{self.dev_id}/presence/config",
+            json.dumps(pres_cfg),
+            qos=1,
+            retain=True,
+        )
+        self.last_count = None
+        self.last_presence = None
+
+    def _log_err(self, msg):
+        if msg != self.last_err:
+            self.last_err = msg
+            sys.stderr.write(f"[node-ui] RoomCountBridge poll failed: {msg}\n")
+
+    def _extract_values(self, data):
+        cls = data.get("classification") if isinstance(data.get("classification"), dict) else {}
+        presence = cls.get("presence")
+        if presence is False:
+            return 0, False
+        raw_est = data.get("estimated_persons")
+        if raw_est is not None:
+            try:
+                count = int(raw_est)
+            except (TypeError, ValueError):
+                count = 0
+        elif isinstance(data.get("persons"), list):
+            count = len(data["persons"])
+        else:
+            count = 0
+        count = max(0, min(self.MAX_PERSONS, count))
+        is_present = bool(presence) if presence is not None else (count > 0)
+        return count, is_present
+
+    def _fetch_latest(self):
+        req = urllib.request.Request(self.api_url, method="GET")
+        if self.api_token:
+            req.add_header("Authorization", "Bearer " + self.api_token)
+        with urllib.request.urlopen(req, timeout=4) as r:
+            return json.loads(r.read().decode("utf-8") or "{}")
+
+    def _run_loop(self):
+        connected = False
+        while not self.stop_event.is_set():
+            if not connected:
+                try:
+                    self.client.connect(self.host, self.port, keepalive=60)
+                    self.client.loop_start()
+                    connected = True
+                    sys.stderr.write(
+                        f"[node-ui] RoomCountBridge connected -> {self.host}:{self.port} ({self.api_url})\n"
+                    )
+                except Exception as e:  # noqa: BLE001
+                    self._log_err(f"MQTT connect: {e}")
+                    self.stop_event.wait(5)
+                    continue
+            try:
+                data = self._fetch_latest()
+                count, present = self._extract_values(data)
+                if self.last_err is not None:
+                    sys.stderr.write("[node-ui] RoomCountBridge recovered\n")
+                    self.last_err = None
+                now = time.monotonic()
+                pres_str = "ON" if present else "OFF"
+                if (
+                    count != self.last_count
+                    or pres_str != self.last_presence
+                    or (now - self.last_publish_ts) >= 30.0
+                ):
+                    self.client.publish(self.avail_topic, "online", qos=1, retain=True)
+                    self.client.publish(self.count_state_topic, str(count), qos=1, retain=True)
+                    self.client.publish(self.presence_state_topic, pres_str, qos=1, retain=True)
+                    self.last_count = count
+                    self.last_presence = pres_str
+                    self.last_publish_ts = now
+            except Exception as e:  # noqa: BLE001
+                self._log_err(str(e))
+                if self.last_publish_ts > 0:
+                    self.client.publish(self.avail_topic, "offline", qos=1, retain=True)
+                    self.last_publish_ts = 0.0
+                    self.last_count = None
+                    self.last_presence = None
+            self.stop_event.wait(self.poll_interval)
+
+
 class Handler(BaseHTTPRequestHandler):
     node = "192.168.0.53"
     psk_env = ""
     psk_file = ""
     psk = None
     mqtt_bridge = None
+    room_bridge = None
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[node-ui] " + (fmt % args) + "\n")
@@ -373,6 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 "node_port": NODE_HTTP_PORT,
                 "psk_configured": bool(self._current_psk()),
                 "mqtt_led_bridge": bool(self.mqtt_bridge and self.mqtt_bridge.enabled),
+                "room_count_bridge": bool(self.room_bridge and self.room_bridge.enabled),
             })
             return
         if path == "/api/status":
@@ -479,11 +676,31 @@ def main():
         bridge.start()
         Handler.mqtt_bridge = bridge
 
+    room_bridge = None
+    room_enabled = os.environ.get("RUVIEW_ROOM_COUNT_MQTT", "1").lower() not in ("0", "false", "no")
+    sensing_api_url = os.environ.get(
+        "RUVIEW_SENSING_API_URL", "http://127.0.0.1:3000/api/v1/sensing/latest"
+    )
+    api_token = os.environ.get("RUVIEW_API_TOKEN", "")
+    if room_enabled and mqtt_host:
+        room_bridge = RoomCountBridge(
+            api_url=sensing_api_url,
+            api_token=api_token,
+            host=mqtt_host,
+            port=mqtt_port,
+            username=mqtt_user,
+            password=mqtt_pass,
+            prefix=mqtt_prefix,
+        )
+        room_bridge.start()
+        Handler.room_bridge = room_bridge
+
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
     sys.stderr.write(
         f"[node-ui] listening on http://{args.bind}:{args.port}/ "
         f"(node={Handler.node}:{NODE_HTTP_PORT}, psk={'ok' if Handler.psk else 'missing'}, "
-        f"mqtt_led={'on' if (bridge and bridge.enabled) else 'off'})\n"
+        f"mqtt_led={'on' if (bridge and bridge.enabled) else 'off'}, "
+        f"room_count={'on' if (room_bridge and room_bridge.enabled) else 'off'})\n"
     )
     try:
         srv.serve_forever()
@@ -492,6 +709,8 @@ def main():
     finally:
         if bridge:
             bridge.stop()
+        if room_bridge:
+            room_bridge.stop()
 
 
 if __name__ == "__main__":

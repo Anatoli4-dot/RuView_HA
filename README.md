@@ -1,10 +1,12 @@
 # RuView Home Assistant Add-ons
 
-Репозиторій add-on **RuView WiFi Sensing** для Home Assistant OS (версія `0.10.0`).
+Репозиторій add-on **RuView WiFi Sensing** для Home Assistant OS (версія `0.10.2`).
 
 ## Можливості
 
-- Приймає CSI-потік від ESP32-S3 (UDP `5005`) і публікує присутність, рух, кількість людей (`estimated_persons`, патч проти «фантомів» на `aarch64`), вітали та семантичні стани в Home Assistant через MQTT auto-discovery.
+- Приймає CSI-потік від ESP32-S3 (UDP `5005`) і публікує присутність, рух, кількість людей, вітали та семантичні стани в Home Assistant через MQTT auto-discovery.
+- **Чесна кількість людей на `x86_64` і `aarch64` (`RuView Room Occupancy`):**
+  - автоматично читає `estimated_persons` із локального `/api/v1/sensing/latest` (обмеження `0–4`, `0` коли немає присутності) і публікує сутності **`Estimated Persons`** та **`Room Presence`** — без «4–6+ фантомів» трекера поз!
 - **Вбудована панель налаштувань плати (HA Ingress — меню `RuView Node` у сайдбарі HA):**
   - режим і яскравість світлодіода WS2812 (0–100%, застосовується миттєво);
   - зміна **Wi‑Fi** (безпечний trial із авто-відкатом);
