@@ -635,12 +635,31 @@ class AutoCalibrator:
         self.idle_seconds = max(30, int(idle_seconds))
         self.poll_interval = poll_interval
         self.stop_event = threading.Event()
+        self._lock = threading.Lock()
         self.empty_since = None
         self.cooldown_until = 0.0
         self.phase = "starting"
         self.last_event = ""
         self.empty_for_s = 0
         self.enabled = False
+        self.auto_started = False
+        self.auto_session_id = None
+
+    def mark_manual_start(self):
+        with self._lock:
+            self.auto_started = False
+            self.auto_session_id = None
+            self.empty_since = None
+            self.empty_for_s = 0
+            self.phase = "manual"
+        self._log("manual calibration started; auto-cancel paused")
+
+    def clear_session(self):
+        with self._lock:
+            self.auto_started = False
+            self.auto_session_id = None
+            self.empty_since = None
+            self.empty_for_s = 0
 
     def snapshot(self):
         return {
@@ -696,19 +715,31 @@ class AutoCalibrator:
         presence = self._get_presence()
 
         if status == "fresh" and not grid_stale:
+            self.clear_session()
             self.phase = "fresh"
-            self.empty_since = None
-            self.empty_for_s = 0
             return
 
         if status == "collecting":
+            session_id = cal.get("session_id")
+            with self._lock:
+                is_auto = self.auto_started and (
+                    self.auto_session_id is None
+                    or session_id is None
+                    or session_id == self.auto_session_id
+                )
+                if is_auto and self.auto_session_id is None and session_id is not None:
+                    self.auto_session_id = session_id
+            if not is_auto:
+                self.phase = "manual"
+                self.empty_since = None
+                self.empty_for_s = 0
+                return
             self.phase = "collecting"
             if grid_stale:
                 req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
                 if req:
                     server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/reset", req)
-                self.empty_since = None
-                self.empty_for_s = 0
+                self.clear_session()
                 self.cooldown_until = now + 30
                 self._log("reset stale collecting session (node rebooted?)")
                 return
@@ -716,8 +747,7 @@ class AutoCalibrator:
                 req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
                 if req:
                     server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/cancel", req)
-                self.empty_since = None
-                self.empty_for_s = 0
+                self.clear_session()
                 self.phase = "waiting_empty"
                 self._log("cancelled collecting because presence detected")
                 return
@@ -733,6 +763,7 @@ class AutoCalibrator:
                     )
                     res = parse_json_or_error(sst, sbody)
                     if not serr and sst < 400 and res.get("success") is not False:
+                        self.clear_session()
                         self.phase = "fresh"
                         self._log(f"completed calibration ({fc} frames, {int(el)}s)")
                         return
@@ -741,6 +772,9 @@ class AutoCalibrator:
             return
 
         # Needs calibration: none, uncalibrated, expired, stale, or grid_stale
+        with self._lock:
+            self.auto_started = False
+            self.auto_session_id = None
         if presence is False:
             if self.empty_since is None:
                 self.empty_since = now
@@ -757,9 +791,15 @@ class AutoCalibrator:
                 )
                 res = parse_json_or_error(sst, sbody)
                 if not serr and sst < 400 and res.get("success") is not False:
+                    started_id = res.get("session_id")
+                    if started_id is None and isinstance(res.get("data"), dict):
+                        started_id = res["data"].get("session_id")
+                    with self._lock:
+                        self.auto_started = True
+                        self.auto_session_id = started_id
+                        self.empty_since = None
+                        self.empty_for_s = 0
                     self.phase = "collecting"
-                    self.empty_since = None
-                    self.empty_for_s = 0
                     self._log(f"started empty-room calibration (nodes={start_body['source_node_ids']})")
                 else:
                     self.cooldown_until = now + 60
@@ -899,6 +939,11 @@ class Handler(BaseHTTPRequestHandler):
             if st == 200 and obj.get("success") is False:
                 self._json(400, obj)
                 return
+            if st < 400 and obj.get("success") is not False and self.auto_calibrator:
+                if path == "/api/calibration/start":
+                    self.auto_calibrator.mark_manual_start()
+                else:
+                    self.auto_calibrator.clear_session()
             self._json(st, obj)
             return
         if path != "/api/config":
