@@ -179,6 +179,7 @@
       <button class="btn ghost" id="calCancel">Скасувати</button>
       <button class="btn ghost" id="calReset">Скинути</button>
     </div>
+    <div class="note warn banner" id="calFaultBanner" style="margin-top:12px"></div>
     <div class="note info" id="calOut">Статус калібрування: завантаження…</div>
   </section>
 
@@ -369,10 +370,21 @@ async function applyNet() {
 
 async function loadCalibration() {
   const el = $('#calOut');
+  const warn = $('#calFaultBanner');
   const r = await jget('api/calibration/status');
   if (!r.ok) {
+    warn.classList.remove('show');
     el.textContent = 'Не вдалося прочитати статус: ' + (r.data.error || r.status);
     return;
+  }
+  const faults = Array.isArray(r.data.sequence_fault_node_ids) ? r.data.sequence_fault_node_ids : [];
+  if (faults.length) {
+    warn.innerHTML = '<strong>Збій послідовності CSI (вузол ' + escapeHtml(faults.join(', ')) + ').</strong> ' +
+      'Плата перезавантажилась або лічильник пакетів стрибнув назад — збір кадрів зупинено і <b>Стоп</b> не спрацює. ' +
+      'Натисніть <b>Скасувати</b> або <b>Скинути</b>, потім <b>Старт</b>.';
+    warn.classList.add('show');
+  } else {
+    warn.classList.remove('show');
   }
   el.textContent = JSON.stringify(r.data, null, 2);
   el.style.whiteSpace = 'pre-wrap';

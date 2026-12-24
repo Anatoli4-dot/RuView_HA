@@ -711,6 +711,11 @@ class AutoCalibrator:
         status = str(cal.get("status") or "none").lower()
         gb = cal.get("grid_binding") if isinstance(cal.get("grid_binding"), dict) else {}
         grid_stale = gb.get("status") == "stale"
+        seq_faults = (
+            cal.get("sequence_fault_node_ids")
+            if isinstance(cal.get("sequence_fault_node_ids"), list)
+            else []
+        )
 
         presence = self._get_presence()
 
@@ -735,13 +740,16 @@ class AutoCalibrator:
                 self.empty_for_s = 0
                 return
             self.phase = "collecting"
-            if grid_stale:
+            if grid_stale or seq_faults:
                 req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
                 if req:
                     server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/reset", req)
                 self.clear_session()
                 self.cooldown_until = now + 30
-                self._log("reset stale collecting session (node rebooted?)")
+                if seq_faults:
+                    self._log(f"reset faulted collecting session (sequence_fault_node_ids={seq_faults})")
+                else:
+                    self._log("reset stale collecting session (node rebooted?)")
                 return
             if presence is True:
                 req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
