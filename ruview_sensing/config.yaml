@@ -1,5 +1,5 @@
 name: RuView WiFi Sensing
-version: "0.10.2"
+version: "0.10.3"
 slug: ruview_sensing
 description: RuView sensing server - receives CSI from ESP32 nodes, publishes presence/motion/vitals to Home Assistant via MQTT, and includes an Ingress Node Settings UI (Wi-Fi, LED, NVS) with MQTT LED controls
 url: https://github.com/Anatoli4-dot/RuView_HA

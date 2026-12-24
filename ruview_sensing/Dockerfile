@@ -20,12 +20,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Guard by architecture so amd64 builds keep the upstream binary instead of
 # crashing with "exec format error".
 COPY sensing-server /tmp/sensing-server-aarch64
-RUN if [ "$(uname -m)" = "aarch64" ]; then \
+COPY sensing-server-amd64 /tmp/sensing-server-amd64
+RUN ARCH="$(uname -m)" \
+    && if [ "$ARCH" = "aarch64" ]; then \
         mv /tmp/sensing-server-aarch64 /app/sensing-server && chmod +x /app/sensing-server; \
+        rm -f /tmp/sensing-server-amd64; \
         echo "[build] installed patched aarch64 sensing-server"; \
-    else \
-        echo "[build] WARN: keeping upstream sensing-server for $(uname -m) (patched binary is aarch64 only)"; \
+    elif [ "$ARCH" = "x86_64" ]; then \
+        mv /tmp/sensing-server-amd64 /app/sensing-server && chmod +x /app/sensing-server; \
         rm -f /tmp/sensing-server-aarch64; \
+        echo "[build] installed patched x86_64 (amd64) sensing-server"; \
+    else \
+        echo "[build] WARN: keeping upstream sensing-server for $ARCH"; \
+        rm -f /tmp/sensing-server-aarch64 /tmp/sensing-server-amd64; \
     fi
 
 COPY node_ui /app/node_ui
