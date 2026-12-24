@@ -23,6 +23,7 @@ entities for the node's onboard WS2812 LED:
 so LED brightness and mode can be controlled from HA dashboards & automations.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -521,13 +522,14 @@ class RoomCountBridge:
             self.stop_event.wait(self.poll_interval)
 
 
-def server_request(base_url, api_token, method, path, timeout=8):
+def server_request(base_url, api_token, method, path, body=None, timeout=8):
     """Call the local sensing-server HTTP API (default http://127.0.0.1:3000)."""
     url = base_url.rstrip("/") + path
-    req = urllib.request.Request(url, data=b"" if method == "POST" else None, method=method)
+    data = json.dumps(body).encode("utf-8") if body is not None else (b"{}" if method == "POST" else None)
+    req = urllib.request.Request(url, data=data, method=method)
     if api_token:
         req.add_header("Authorization", "Bearer " + api_token)
-    if method == "POST":
+    if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -536,6 +538,17 @@ def server_request(base_url, api_token, method, path, timeout=8):
         return e.code, e.read(), None
     except Exception as e:  # noqa: BLE001
         return 502, b"", str(e)
+
+
+def parse_json_or_error(status, body):
+    text = body.decode("utf-8", "replace").strip()
+    try:
+        obj = json.loads(text or "{}")
+        if isinstance(obj, dict):
+            return obj
+        return {"data": obj}
+    except Exception:  # noqa: BLE001
+        return {"success": False, "error": f"HTTP {status}: {text[:240]}"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -618,9 +631,48 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 self._json(502, {"error": f"sensing-server unreachable: {err}"})
                 return
-            self._send(st, body)
+            self._json(st, parse_json_or_error(st, body))
             return
         self._json(404, {"error": "not found"})
+
+    def _build_calibration_start_body(self):
+        st, body, err = server_request(self.sensing_base, self.api_token, "GET", "/api/v1/nodes")
+        node_ids = []
+        if not err and st < 400:
+            data = parse_json_or_error(st, body)
+            nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+            for n in nodes:
+                if isinstance(n, dict) and n.get("node_id") is not None:
+                    try:
+                        node_ids.append(int(n["node_id"]))
+                    except (TypeError, ValueError):
+                        pass
+        node_ids = sorted(set(i for i in node_ids if 0 <= i <= 255))[:16]
+        if not node_ids:
+            node_ids = [1]
+        digest = hashlib.sha256(
+            f"ruview-ha-room-binding:{','.join(str(i) for i in node_ids)}".encode("utf-8")
+        ).hexdigest()
+        return {"binding_digest": digest, "source_node_ids": node_ids}
+
+    def _build_calibration_identity_body(self):
+        st, body, err = server_request(
+            self.sensing_base, self.api_token, "GET", "/api/v1/calibration/status"
+        )
+        if err or st >= 400:
+            return None, f"cannot read calibration status (HTTP {st}: {err or body.decode('utf-8', 'replace')[:120]})"
+        status = parse_json_or_error(st, body)
+        boot_epoch = status.get("boot_epoch")
+        if not boot_epoch:
+            return None, "calibration status missing boot_epoch"
+        req = {"boot_epoch": boot_epoch}
+        if status.get("session_id") is not None:
+            req["session_id"] = status["session_id"]
+        if status.get("binding_digest") is not None:
+            req["binding_digest"] = status["binding_digest"]
+        if isinstance(status.get("source_node_ids"), list) and status["source_node_ids"]:
+            req["source_node_ids"] = status["source_node_ids"]
+        return req, None
 
     def do_POST(self):
         path = self._normalize_path()
@@ -631,13 +683,24 @@ class Handler(BaseHTTPRequestHandler):
             "/api/calibration/reset": "/api/v1/calibration/reset",
         }
         if path in cal_actions:
+            if path == "/api/calibration/start":
+                req_body = self._build_calibration_start_body()
+            else:
+                req_body, id_err = self._build_calibration_identity_body()
+                if id_err:
+                    self._json(502, {"success": False, "error": id_err})
+                    return
             st, body, err = server_request(
-                self.sensing_base, self.api_token, "POST", cal_actions[path]
+                self.sensing_base, self.api_token, "POST", cal_actions[path], body=req_body
             )
             if err:
-                self._json(502, {"error": f"sensing-server unreachable: {err}"})
+                self._json(502, {"success": False, "error": f"sensing-server unreachable: {err}"})
                 return
-            self._send(st, body)
+            obj = parse_json_or_error(st, body)
+            if st == 200 and obj.get("success") is False:
+                self._json(400, obj)
+                return
+            self._json(st, obj)
             return
         if path != "/api/config":
             self._json(404, {"error": "not found"})
