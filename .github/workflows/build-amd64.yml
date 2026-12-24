@@ -13,7 +13,7 @@ jobs:
 
       - name: Checkout RuView upstream (v0.9.6-beta.1)
         run: |
-          git clone --depth 1 --branch v0.9.6-beta.1 https://github.com/ruvnet/RuView.git /tmp/ruview
+          git clone --depth 1 --branch v0.9.6-beta.1 --recurse-submodules --shallow-submodules https://github.com/ruvnet/RuView.git /tmp/ruview
           git -C /tmp/ruview rev-parse --short HEAD
           git -C /tmp/ruview apply "$GITHUB_WORKSPACE/patches/mqtt-bridge-person-count.patch"
 
