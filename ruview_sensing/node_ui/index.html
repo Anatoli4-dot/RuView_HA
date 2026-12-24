@@ -75,6 +75,7 @@
       <span class="pill" id="pillVer">версія —</span>
       <span class="pill" id="pillOta">ota —</span>
       <span class="pill" id="pillMqtt">mqtt led —</span>
+      <span class="pill" id="pillAutoCal">auto-cal —</span>
       <span class="pill" id="pillLink">звʼязок…</span>
     </div>
   </header>
@@ -245,6 +246,15 @@ async function loadInfo() {
   $('#nodeAddr').textContent = `${info.node_ip || '—'}:${info.node_port || 8032}`;
   $('#pskBanner').classList.toggle('show', !info.psk_configured);
   setPill($('#pillMqtt'), info.mqtt_led_bridge ? 'mqtt led: on' : 'mqtt led: off', info.mqtt_led_bridge ? 'ok' : '');
+  const ac = info.auto_calibrate || {};
+  if (!ac.enabled) {
+    setPill($('#pillAutoCal'), 'auto-cal: off', '');
+  } else {
+    const label = ac.phase === 'waiting_empty'
+      ? `auto-cal: порожньо ${ac.empty_for_s || 0}/${ac.idle_target_s || 180}s`
+      : `auto-cal: ${ac.phase || 'on'}`;
+    setPill($('#pillAutoCal'), label, ac.phase === 'fresh' || ac.phase === 'collecting' ? 'ok' : '');
+  }
 }
 
 async function loadStatus() {

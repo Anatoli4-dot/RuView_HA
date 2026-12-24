@@ -1,6 +1,6 @@
 # RuView Home Assistant Add-ons
 
-Репозиторій add-on **RuView WiFi Sensing** для Home Assistant OS (версія `0.10.4`).
+Репозиторій add-on **RuView WiFi Sensing** для Home Assistant OS (версія `0.11.0`).
 
 ## Можливості
 

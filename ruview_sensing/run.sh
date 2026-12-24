@@ -29,6 +29,8 @@ ALLOWED_HOSTS="$(opt allowed_hosts)"
 NODE_IP="$(opt node_ip)"
 OTA_PSK="$(opt ota_psk)"
 NODE_MQTT_LED="$(opt node_mqtt_led)"
+AUTO_CALIBRATE="$(opt auto_calibrate)"
+AUTO_CALIBRATE_IDLE="$(opt auto_calibrate_idle_seconds)"
 
 # The sensing-server refuses plaintext MQTT to any non-localhost host, and this
 # add-on runs with host_network: true, so the Mosquitto add-on is reachable on
@@ -75,6 +77,8 @@ if [ -f /app/node_ui/server.py ]; then
     export MQTT_USERNAME="$MQTT_USER"
     export MQTT_PREFIX="homeassistant"
     export RUVIEW_NODE_MQTT_LED="${NODE_MQTT_LED:-true}"
+    export RUVIEW_AUTO_CALIBRATE="${AUTO_CALIBRATE:-true}"
+    export RUVIEW_AUTO_CALIBRATE_IDLE_SECONDS="${AUTO_CALIBRATE_IDLE:-180}"
     python3 /app/node_ui/server.py \
         --node "${NODE_IP:-192.168.0.53}" \
         --bind 0.0.0.0 \
