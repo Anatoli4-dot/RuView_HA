@@ -168,6 +168,19 @@
   </section>
 
   <section class="card">
+    <h2>Калібрування сервера (порожня кімната)</h2>
+    <p class="hint">Потрібне для <b>Heart Rate</b>, <b>Breathing Rate</b>, <b>Someone Sleeping</b> та <b>Possible Distress</b>. Вийдіть із кімнати, натисніть <b>Старт</b>, зачекайте 30–60 с і натисніть <b>Стоп</b>. Потім поверніться самі (1 людина) й посидіть/полежте спокійно.</p>
+    <div class="actions" style="margin-top:0">
+      <button class="btn" id="calStart">Старт</button>
+      <button class="btn ghost" id="calStop">Стоп</button>
+      <button class="btn ghost" id="calStatusBtn">Статус</button>
+      <button class="btn ghost" id="calCancel">Скасувати</button>
+      <button class="btn ghost" id="calReset">Скинути</button>
+    </div>
+    <div class="note info" id="calOut">Статус калібрування: завантаження…</div>
+  </section>
+
+  <section class="card">
     <h2>Поточні налаштування вузла (NVS)</h2>
     <p class="hint">Значення, які зараз зберігає плата. «—» означає «не задано, діє значення прошивки за замовчуванням».</p>
     <table id="cfgTable"><tbody><tr><td colspan="2" class="dim">завантаження…</td></tr></tbody></table>
@@ -343,14 +356,41 @@ async function applyNet() {
   }
 }
 
+async function loadCalibration() {
+  const el = $('#calOut');
+  const r = await jget('api/calibration/status');
+  if (!r.ok) {
+    el.textContent = 'Не вдалося прочитати статус: ' + (r.data.error || r.status);
+    return;
+  }
+  el.textContent = JSON.stringify(r.data, null, 2);
+  el.style.whiteSpace = 'pre-wrap';
+}
+
+async function calAction(action, label, confirmMsg) {
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  const r = await jpost('api/calibration/' + action, {});
+  if (r.ok) {
+    toast('Калібрування (' + label + '): ok', 'ok');
+    await loadCalibration();
+  } else {
+    toast('Помилка калібрування: ' + (r.data.error || r.status), 'err');
+  }
+}
+
 document.querySelectorAll('#ledModes button').forEach(b => b.addEventListener('click', () => selectLed(Number(b.dataset.mode))));
 $('#br').addEventListener('input', () => { $('#brOut').textContent = $('#br').value; });
 $('#ledApply').addEventListener('click', applyLed);
 $('#wifiApply').addEventListener('click', applyWifi);
 $('#netApply').addEventListener('click', applyNet);
-$('#reload').addEventListener('click', () => { loadInfo(); loadStatus(); loadConfig(); });
+$('#calStart').addEventListener('click', () => calAction('start', 'старт'));
+$('#calStop').addEventListener('click', () => calAction('stop', 'стоп'));
+$('#calStatusBtn').addEventListener('click', loadCalibration);
+$('#calCancel').addEventListener('click', () => calAction('cancel', 'скасовано'));
+$('#calReset').addEventListener('click', () => calAction('reset', 'скинуто', 'Скинути збережене калібрування?'));
+$('#reload').addEventListener('click', () => { loadInfo(); loadStatus(); loadConfig(); loadCalibration(); });
 
-loadInfo().then(loadStatus).then(loadConfig);
+loadInfo().then(loadStatus).then(loadConfig).then(loadCalibration);
 </script>
 </body>
 </html>

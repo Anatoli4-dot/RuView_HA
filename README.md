@@ -1,6 +1,6 @@
 # RuView Home Assistant Add-ons
 
-Репозиторій add-on **RuView WiFi Sensing** для Home Assistant OS (версія `0.10.3`).
+Репозиторій add-on **RuView WiFi Sensing** для Home Assistant OS (версія `0.10.4`).
 
 ## Можливості
 
@@ -10,6 +10,7 @@
 - **Вбудована панель налаштувань плати (HA Ingress — меню `RuView Node` у сайдбарі HA):**
   - режим і яскравість світлодіода WS2812 (0–100%, застосовується миттєво);
   - зміна **Wi‑Fi** (безпечний trial із авто-відкатом);
+  - **калібрування сервера** (кнопки **Старт / Стоп / Статус / Скасувати / Скинути** — працює і по HTTPS!);
   - `target_ip`, `target_port`, `node_id`, `edge_tier`, `csi_channel` і перегляд усіх ключів NVS.
 - **Сутності керування LED у Home Assistant (MQTT):**
   - `select` `LED Mode` (`off` / `steady` / `flicker`)

@@ -521,11 +521,30 @@ class RoomCountBridge:
             self.stop_event.wait(self.poll_interval)
 
 
+def server_request(base_url, api_token, method, path, timeout=8):
+    """Call the local sensing-server HTTP API (default http://127.0.0.1:3000)."""
+    url = base_url.rstrip("/") + path
+    req = urllib.request.Request(url, data=b"" if method == "POST" else None, method=method)
+    if api_token:
+        req.add_header("Authorization", "Bearer " + api_token)
+    if method == "POST":
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read(), None
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), None
+    except Exception as e:  # noqa: BLE001
+        return 502, b"", str(e)
+
+
 class Handler(BaseHTTPRequestHandler):
     node = "192.168.0.53"
     psk_env = ""
     psk_file = ""
     psk = None
+    sensing_base = "http://127.0.0.1:3000"
+    api_token = ""
     mqtt_bridge = None
     room_bridge = None
 
@@ -592,10 +611,34 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(st, body)
             return
+        if path == "/api/calibration/status":
+            st, body, err = server_request(
+                self.sensing_base, self.api_token, "GET", "/api/v1/calibration/status"
+            )
+            if err:
+                self._json(502, {"error": f"sensing-server unreachable: {err}"})
+                return
+            self._send(st, body)
+            return
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
         path = self._normalize_path()
+        cal_actions = {
+            "/api/calibration/start": "/api/v1/calibration/start",
+            "/api/calibration/stop": "/api/v1/calibration/stop",
+            "/api/calibration/cancel": "/api/v1/calibration/cancel",
+            "/api/calibration/reset": "/api/v1/calibration/reset",
+        }
+        if path in cal_actions:
+            st, body, err = server_request(
+                self.sensing_base, self.api_token, "POST", cal_actions[path]
+            )
+            if err:
+                self._json(502, {"error": f"sensing-server unreachable: {err}"})
+                return
+            self._send(st, body)
+            return
         if path != "/api/config":
             self._json(404, {"error": "not found"})
             return
@@ -682,6 +725,8 @@ def main():
         "RUVIEW_SENSING_API_URL", "http://127.0.0.1:3000/api/v1/sensing/latest"
     )
     api_token = os.environ.get("RUVIEW_API_TOKEN", "")
+    Handler.sensing_base = os.environ.get("RUVIEW_SENSING_BASE_URL", "http://127.0.0.1:3000")
+    Handler.api_token = api_token
     if room_enabled and mqtt_host:
         room_bridge = RoomCountBridge(
             api_url=sensing_api_url,
