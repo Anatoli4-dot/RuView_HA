@@ -7,6 +7,10 @@
 !ruview_sensing/**
 !patches/
 !patches/**
+!firmware-downloads/
+firmware-downloads/*
+!firmware-downloads/s3-4mb-idf557-stable/
+!firmware-downloads/s3-4mb-idf557-stable/**
 !.github/
 !.github/**
 .DS_Store

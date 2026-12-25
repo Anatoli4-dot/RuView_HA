@@ -1,0 +1,11 @@
+--- /Users/admin/Documents/code/RuView_HA/RuView/firmware/esp32-csi-node/main/csi_collector.c	2026-12-23 23:05:04.100750566 +0200
++++ /Users/admin/.gemini/antigravity/brain/fa2ff6b6-4a4d-48c5-b344-8542bde5d3fd/scratch/esp32-src-55/main/csi_collector.c	2026-12-25 19:13:38.198230567 +0200
+@@ -404,7 +404,7 @@
+     }
+ #endif
+ 
+-    uint8_t frame_buf[CSI_MAX_FRAME_SIZE];
++    static uint8_t frame_buf[CSI_MAX_FRAME_SIZE];
+     size_t frame_len = csi_serialize_frame(info, frame_buf, sizeof(frame_buf));
+     if (he_action == CSI_HE_ACTION_TAG && frame_len > 19) {
+         frame_buf[19] |= CSI_FRAME_FLAG_HE_ESTIMATE_INVALID;  /* ADR-423 D1 */
