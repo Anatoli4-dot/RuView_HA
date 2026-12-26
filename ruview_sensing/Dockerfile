@@ -11,14 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-paho-mqtt \
     && rm -rf /var/lib/apt/lists/*
 
-# Patched sensing-server (same 0.3.5 build, one fix in the MQTT bridge):
-# Home Assistant person_count comes from estimated_persons (clamped to 4)
-# instead of the pose tracker's persons[] array length, which accumulated
-# phantom tracks on a single ESP32 (showed 4-5 people with one occupant).
-# Source patch: patches/mqtt-bridge-person-count.patch
-#
-# Guard by architecture so amd64 builds keep the upstream binary instead of
-# crashing with "exec format error".
+# Both architectures use the same server patches under patches/:
+# mqtt-bridge-person-count.patch and csi-recovery-presence.patch.
 COPY sensing-server /tmp/sensing-server-aarch64
 COPY sensing-server-amd64 /tmp/sensing-server-amd64
 RUN ARCH="$(uname -m)" \

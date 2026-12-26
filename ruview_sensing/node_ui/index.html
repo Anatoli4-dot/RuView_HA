@@ -171,7 +171,7 @@
 
   <section class="card">
     <h2>Калібрування сервера (порожня кімната)</h2>
-    <p class="hint">Потрібне для <b>Heart Rate</b>, <b>Breathing Rate</b>, <b>Someone Sleeping</b> та <b>Possible Distress</b>. Вийдіть із кімнати, натисніть <b>Старт</b>, зачекайте приблизно <b>10 хв</b> (поки <code>elapsed_s &ge; min_duration_s</code> та <code>frame_count &ge; min_frames</code>) і натисніть <b>Стоп</b>. Готове калібрування діє 24 год. Потім поверніться самі (1 людина) й посидіть/полежте спокійно.</p>
+    <p class="hint">Потрібне для <b>Heart Rate</b>, <b>Breathing Rate</b>, <b>Someone Sleeping</b> та <b>Possible Distress</b>. Залиште кімнату порожньою, натисніть <b>Старт</b> і дочекайтеся статусу <b>fresh</b>. Збір завершиться автоматично після 10 хв і набору потрібної кількості кадрів. Якщо хтось увійде під час ручного збору, натисніть <b>Скасувати</b>. Готове калібрування діє 24 год. Потім поверніться самі (1 людина) й посидіть/полежте спокійно.</p>
     <div class="actions" style="margin-top:0">
       <button class="btn" id="calStart">Старт</button>
       <button class="btn ghost" id="calStop">Стоп</button>
@@ -249,7 +249,7 @@ async function loadInfo() {
   $('#pskBanner').classList.toggle('show', !info.psk_configured);
   setPill($('#pillMqtt'), info.mqtt_led_bridge ? 'mqtt led: on' : 'mqtt led: off', info.mqtt_led_bridge ? 'ok' : '');
   const ac = info.auto_calibrate || {};
-  if (!ac.enabled) {
+  if (!ac.enabled && !['manual', 'recovering_csi', 'waiting_empty', 'collecting'].includes(ac.phase)) {
     setPill($('#pillAutoCal'), 'auto-cal: off', '');
   } else {
     const label = ac.phase === 'waiting_empty'
@@ -379,9 +379,11 @@ async function loadCalibration() {
   }
   const faults = Array.isArray(r.data.sequence_fault_node_ids) ? r.data.sequence_fault_node_ids : [];
   if (faults.length) {
-    warn.innerHTML = '<strong>Збій послідовності CSI (вузол ' + escapeHtml(faults.join(', ')) + ').</strong> ' +
-      'Плата перезавантажилась або лічильник пакетів стрибнув назад — збір кадрів зупинено і <b>Стоп</b> не спрацює. ' +
-      'Натисніть <b>Скасувати</b> або <b>Скинути</b>, потім <b>Старт</b>.';
+    const collecting = ['collecting', 'uncalibrated'].includes(r.data.status);
+    warn.textContent = 'Збій послідовності CSI (вузол ' + faults.join(', ') + '). ' +
+      (collecting
+        ? 'Перерваний збір буде скасовано. Новий збір почнеться після підтвердження, що кімната порожня.'
+        : 'Калібрування збережено. Очікуємо послідовні кадри на тій самій сітці CSI.');
     warn.classList.add('show');
   } else {
     warn.classList.remove('show');
@@ -434,6 +436,9 @@ $('#calReset').addEventListener('click', () => calAction('reset', 'скинут�
 $('#reload').addEventListener('click', () => { loadInfo(); loadStatus(); loadConfig(); loadCalibration(); });
 
 loadInfo().then(loadStatus).then(loadConfig).then(loadCalibration);
+setInterval(() => {
+  if (!document.hidden) { loadInfo(); loadCalibration(); }
+}, 5000);
 </script>
 </body>
 </html>

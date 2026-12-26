@@ -629,37 +629,31 @@ def build_calibration_identity_body(base_url, api_token, status=None):
 class AutoCalibrator:
     """Automatically starts, cancels on occupancy, and finalizes empty-room calibration."""
 
-    def __init__(self, base_url, api_token, idle_seconds=180, poll_interval=5.0):
+    def __init__(self, base_url, api_token, idle_seconds=180, poll_interval=5.0, auto_start=True):
         self.base_url = base_url
         self.api_token = api_token
         self.idle_seconds = max(30, int(idle_seconds))
         self.poll_interval = poll_interval
         self.stop_event = threading.Event()
-        self._lock = threading.Lock()
-        self.empty_since = None
+        self._lock = threading.RLock()
         self.cooldown_until = 0.0
         self.phase = "starting"
         self.last_event = ""
-        self.empty_for_s = 0
-        self.enabled = False
-        self.auto_started = False
-        self.auto_session_id = None
+        self.enabled = auto_start
+        self.clear_session()
 
     def mark_manual_start(self):
-        with self._lock:
-            self.auto_started = False
-            self.auto_session_id = None
-            self.empty_since = None
-            self.empty_for_s = 0
-            self.phase = "manual"
-        self._log("manual calibration started; auto-cancel paused")
+        self.clear_session()
+        self.phase = "manual"
+        self._log("manual calibration started; automatic finish enabled")
 
     def clear_session(self):
         with self._lock:
-            self.auto_started = False
             self.auto_session_id = None
+            self.retry_binding = None
             self.empty_since = None
             self.empty_for_s = 0
+            self.cooldown_until = 0.0
 
     def snapshot(self):
         return {
@@ -673,10 +667,7 @@ class AutoCalibrator:
     def start(self):
         t = threading.Thread(target=self._run_loop, name="auto-calibrator", daemon=True)
         t.start()
-        self.enabled = True
-        sys.stderr.write(
-            f"[node-ui] AutoCalibrator enabled (idle_target={self.idle_seconds}s)\n"
-        )
+        self._log(f"watching calibration (auto_start={self.enabled}, idle={self.idle_seconds}s)")
         return True
 
     def stop(self):
@@ -692,139 +683,108 @@ class AutoCalibrator:
         if err or st >= 400:
             return None
         data = parse_json_or_error(st, body)
-        cls = data.get("classification") if isinstance(data.get("classification"), dict) else {}
-        pres = cls.get("presence")
+        age_ms = data.get("age_ms")
+        if not isinstance(age_ms, (int, float)) or not 0 <= age_ms < 10000:
+            return None
+        cls = data.get("classification") or {}
+        pres = cls.get("presence") if isinstance(cls, dict) else None
         return pres if isinstance(pres, bool) else None
 
+    def _post(self, action, body, now):
+        status, raw, err = server_request(
+            self.base_url, self.api_token, "POST", "/api/v1/calibration/" + action, body
+        )
+        result = parse_json_or_error(status, raw)
+        if err or status >= 400 or result.get("success") is not True:
+            self.cooldown_until = now + 30
+            self._log(f"{action} failed: {err or result.get('error') or status}")
+            return None
+        return result
+
     def step(self, now=None):
-        now = time.monotonic() if now is None else now
+        with self._lock:
+            self._step(time.monotonic() if now is None else now)
+
+    def _step(self, now):
         if now < self.cooldown_until:
             return
-
         st, body, err = server_request(
             self.base_url, self.api_token, "GET", "/api/v1/calibration/status"
         )
-        if err or st >= 400:
-            self.phase = "server_unreachable"
-            return
         cal = parse_json_or_error(st, body)
-        status = str(cal.get("status") or "none").lower()
-        gb = cal.get("grid_binding") if isinstance(cal.get("grid_binding"), dict) else {}
-        grid_stale = gb.get("status") == "stale"
-        seq_faults = (
-            cal.get("sequence_fault_node_ids")
-            if isinstance(cal.get("sequence_fault_node_ids"), list)
-            else []
-        )
-
-        presence = self._get_presence()
-
-        if status == "fresh":
-            self.clear_session()
-            self.phase = "fresh"
-            return
-
-        if status == "stale":
-            # Between 12h and 24h the baseline is still usable; wait for 24h expiry
-            # (or a manual reset) instead of wiping a working calibration.
-            self.clear_session()
-            self.phase = "stale"
-            return
-
-        if status == "collecting":
-            session_id = cal.get("session_id")
-            with self._lock:
-                is_auto = self.auto_started and (
-                    self.auto_session_id is None
-                    or session_id is None
-                    or session_id == self.auto_session_id
-                )
-                if is_auto and self.auto_session_id is None and session_id is not None:
-                    self.auto_session_id = session_id
-            if not is_auto:
-                self.phase = "manual"
-                self.empty_since = None
-                self.empty_for_s = 0
-                return
-            self.phase = "collecting"
-            if seq_faults:
-                req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
-                if req:
-                    server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/reset", req)
-                self.clear_session()
-                self.cooldown_until = now + 30
-                self._log(f"reset faulted collecting session (sequence_fault_node_ids={seq_faults})")
-                return
-            if presence is True:
-                req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
-                if req:
-                    server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/cancel", req)
-                self.clear_session()
-                self.phase = "waiting_empty"
-                self._log("cancelled collecting because presence detected")
-                return
-            fc = int(cal.get("frame_count") or 0)
-            mf = int(cal.get("min_frames") or 0)
-            el = float(cal.get("elapsed_s") or 0.0)
-            md = float(cal.get("min_duration_s") or 0.0)
-            if mf > 0 and md > 0 and fc >= mf and el >= md:
-                req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
-                if req:
-                    sst, sbody, serr = server_request(
-                        self.base_url, self.api_token, "POST", "/api/v1/calibration/stop", req
-                    )
-                    res = parse_json_or_error(sst, sbody)
-                    if not serr and sst < 400 and res.get("success") is not False:
-                        self.clear_session()
-                        self.phase = "fresh"
-                        self._log(f"completed calibration ({fc} frames, {int(el)}s)")
-                        return
-                    self.cooldown_until = now + 30
-                    self._log(f"stop failed: {serr or res.get('error') or sst}")
-            return
-
-        # Only start automatically when calibration is truly missing or expired.
-        if status not in ("none", "uncalibrated", "expired"):
-            self.clear_session()
-            self.phase = status
-            return
-
-        with self._lock:
-            self.auto_started = False
-            self.auto_session_id = None
-        if presence is False:
-            if self.empty_since is None:
-                self.empty_since = now
-            self.empty_for_s = now - self.empty_since
-            self.phase = "waiting_empty"
-            if self.empty_for_s >= self.idle_seconds:
-                if status == "expired":
-                    req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
-                    if req:
-                        server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/reset", req)
-                start_body = build_calibration_start_body(self.base_url, self.api_token)
-                sst, sbody, serr = server_request(
-                    self.base_url, self.api_token, "POST", "/api/v1/calibration/start", start_body
-                )
-                res = parse_json_or_error(sst, sbody)
-                if not serr and sst < 400 and res.get("success") is not False:
-                    started_id = res.get("session_id")
-                    if started_id is None and isinstance(res.get("data"), dict):
-                        started_id = res["data"].get("session_id")
-                    with self._lock:
-                        self.auto_started = True
-                        self.auto_session_id = started_id
-                        self.empty_since = None
-                        self.empty_for_s = 0
-                    self.phase = "collecting"
-                    self._log(f"started empty-room calibration (nodes={start_body['source_node_ids']})")
-                else:
-                    self.cooldown_until = now + 60
-                    self._log(f"start deferred: {serr or res.get('error') or sst}")
-        else:
+        if err or st >= 400 or not cal.get("status"):
+            self.phase = "server_unreachable"
             self.empty_since = None
             self.empty_for_s = 0
-            self.phase = "room_occupied" if presence is True else "waiting_signal"
+            return
+
+        status = str(cal["status"]).lower()
+        faults = cal.get("sequence_fault_node_ids")
+        session = cal.get("session_id")
+        if status in ("fresh", "stale"):
+            # Rust rewarms the live window without erasing the baseline.
+            self.clear_session()
+            self.phase = "recovering_csi" if faults else status
+            return
+
+        if session and status in ("uncalibrated", "collecting"):
+            automatic = session == self.auto_session_id
+            self.phase = "collecting" if automatic else "manual"
+            req, error = build_calibration_identity_body(self.base_url, self.api_token, cal)
+            if error or not req.get("binding_digest") or not req.get("source_node_ids"):
+                self._log(error or "incomplete calibration identity")
+                return
+            if faults:
+                self.phase = "recovering_csi"
+                if self._post("cancel", req, now):
+                    self.clear_session()
+                    self.retry_binding = {k: req[k] for k in ("binding_digest", "source_node_ids")}
+                    self._log(f"CSI fault on {faults}; waiting for empty room before retry")
+                return
+            if automatic:
+                presence = self._get_presence()
+                if presence is not False:
+                    if self._post("cancel", req, now):
+                        self.clear_session()
+                        self.phase = "waiting_signal" if presence is None else "room_occupied"
+                        self._log("cancelled automatic capture: room no longer confirmed empty")
+                    return
+            grid = cal.get("grid_binding") or {}
+            if (status == "collecting" and grid.get("status") == "active"
+                    and not cal.get("missing_source_node_ids")
+                    and 0 < (cal.get("min_frames") or 0) <= (cal.get("frame_count") or 0)
+                    and 0 < (cal.get("min_duration_s") or 0) <= (cal.get("elapsed_s") or 0)):
+                if self._post("stop", req, now):
+                    self.clear_session()
+                    self.phase = "fresh"
+                    self._log(f"completed calibration ({cal['frame_count']} frames)")
+            return
+
+        if status not in ("none", "uncalibrated", "expired") or (not self.enabled and not self.retry_binding):
+            self.phase = status
+            return
+        presence = self._get_presence()
+        if presence is not False:
+            self.empty_since = None
+            self.empty_for_s = 0
+            self.phase = "room_occupied" if presence else "waiting_signal"
+            return
+        if self.empty_since is None:
+            self.empty_since = now
+        self.empty_for_s = now - self.empty_since
+        self.phase = "waiting_empty"
+        if self.empty_for_s < self.idle_seconds:
+            return
+        # Start accepts expired models directly; never delete a saved baseline.
+        binding = self.retry_binding or build_calibration_start_body(self.base_url, self.api_token)
+        result = self._post("start", binding, now)
+        self.empty_since = None
+        self.empty_for_s = 0
+        if result:
+            self.auto_session_id = result.get("session_id")
+            self.retry_binding = None
+            self.phase = "collecting"
+            self._log(f"started empty-room calibration (nodes={binding['source_node_ids']})")
 
     def _run_loop(self):
         # Give sensing-server a few seconds to come up on container start.
@@ -834,6 +794,8 @@ class AutoCalibrator:
                 self.step()
             except Exception as e:  # noqa: BLE001
                 self._log(f"error: {e}")
+                self.empty_since = None
+                self.empty_for_s = 0
                 self.cooldown_until = time.monotonic() + 30
             self.stop_event.wait(self.poll_interval)
 
@@ -939,30 +901,32 @@ class Handler(BaseHTTPRequestHandler):
             "/api/calibration/reset": "/api/v1/calibration/reset",
         }
         if path in cal_actions:
-            if path == "/api/calibration/start":
-                req_body = self._build_calibration_start_body()
-            else:
-                req_body, id_err = self._build_calibration_identity_body()
-                if id_err:
-                    self._json(502, {"success": False, "error": id_err})
-                    return
-            st, body, err = server_request(
-                self.sensing_base, self.api_token, "POST", cal_actions[path], body=req_body
-            )
-            if err:
-                self._json(502, {"success": False, "error": f"sensing-server unreachable: {err}"})
-                return
-            obj = parse_json_or_error(st, body)
-            if st == 200 and obj.get("success") is False:
-                self._json(400, obj)
-                return
-            if st < 400 and obj.get("success") is not False and self.auto_calibrator:
+            # Serialize manual actions with polling, including the identity read.
+            with self.auto_calibrator._lock:
                 if path == "/api/calibration/start":
-                    self.auto_calibrator.mark_manual_start()
+                    req_body = self._build_calibration_start_body()
                 else:
-                    self.auto_calibrator.clear_session()
-            self._json(st, obj)
-            return
+                    req_body, id_err = self._build_calibration_identity_body()
+                    if id_err:
+                        self._json(502, {"success": False, "error": id_err})
+                        return
+                st, body, err = server_request(
+                    self.sensing_base, self.api_token, "POST", cal_actions[path], body=req_body
+                )
+                if err:
+                    self._json(502, {"success": False, "error": f"sensing-server unreachable: {err}"})
+                    return
+                obj = parse_json_or_error(st, body)
+                if st == 200 and obj.get("success") is False:
+                    self._json(400, obj)
+                    return
+                if st < 400 and obj.get("success") is not False and self.auto_calibrator:
+                    if path == "/api/calibration/start":
+                        self.auto_calibrator.mark_manual_start()
+                    else:
+                        self.auto_calibrator.clear_session()
+                self._json(st, obj)
+                return
         if path != "/api/config":
             self._json(404, {"error": "not found"})
             return
@@ -1064,17 +1028,16 @@ def main():
         room_bridge.start()
         Handler.room_bridge = room_bridge
 
-    auto_cal = None
     auto_cal_enabled = os.environ.get("RUVIEW_AUTO_CALIBRATE", "1").lower() not in ("0", "false", "no")
     auto_cal_idle = int(os.environ.get("RUVIEW_AUTO_CALIBRATE_IDLE_SECONDS", "180") or "180")
-    if auto_cal_enabled:
-        auto_cal = AutoCalibrator(
-            base_url=Handler.sensing_base,
-            api_token=Handler.api_token,
-            idle_seconds=auto_cal_idle,
-        )
-        auto_cal.start()
-        Handler.auto_calibrator = auto_cal
+    auto_cal = AutoCalibrator(
+        base_url=Handler.sensing_base,
+        api_token=Handler.api_token,
+        idle_seconds=auto_cal_idle,
+        auto_start=auto_cal_enabled,
+    )
+    auto_cal.start()
+    Handler.auto_calibrator = auto_cal
 
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
     sys.stderr.write(

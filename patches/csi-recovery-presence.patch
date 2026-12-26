@@ -1,0 +1,210 @@
+diff --git a/v2/crates/wifi-densepose-sensing-server/src/main.rs b/v2/crates/wifi-densepose-sensing-server/src/main.rs
+index d5c7521..ae450ff 100644
+--- a/v2/crates/wifi-densepose-sensing-server/src/main.rs
++++ b/v2/crates/wifi-densepose-sensing-server/src/main.rs
+@@ -788,6 +788,8 @@ fn node_is_fresh(n: &NodeState, now: std::time::Instant) -> bool {
+ fn update_edge_node_classification(n: &mut NodeState, vitals: &Esp32VitalsPacket) {
+     let classification = classify_vitals(vitals.motion, vitals.presence, vitals.presence_score);
+     n.current_motion_level = classification.motion_level;
++    n.fast_motion_level = n.current_motion_level.clone();
++    n.pending_presence_s = 0.0;
+     n.debounce_candidate = n.current_motion_level.clone();
+     n.debounce_counter = 0;
+     // Presence confidence is not the raw-CSI count score. Mixing those EMAs
+@@ -1138,6 +1140,10 @@ struct NodeState {
+     pub(crate) prev_person_count: usize,
+     smoothed_motion: f64,
+     current_motion_level: String,
++    fast_motion_level: String,
++    pending_presence_s: f64,
++    // Candidate new sequence epoch for the finalized model only.
++    runtime_restart: Option<(u32, u8)>,
+     latest_classification_confidence: Option<f64>,
+     debounce_counter: u32,
+     debounce_candidate: String,
+@@ -1541,6 +1547,9 @@ impl NodeState {
+             prev_person_count: 0,
+             smoothed_motion: 0.0,
+             current_motion_level: "absent".to_string(),
++            fast_motion_level: "absent".to_string(),
++            pending_presence_s: 0.0,
++            runtime_restart: None,
+             latest_classification_confidence: None,
+             debounce_counter: 0,
+             debounce_candidate: "absent".to_string(),
+@@ -1698,11 +1707,23 @@ impl NodeState {
+     }
+ 
+     fn clear_field_model_history(&mut self) {
++        self.runtime_restart = None;
+         self.field_model_history.clear();
+         self.field_model_latest_sequence = None;
+         self.field_model_latest_seen = None;
+     }
+ 
++    // Never mix frames from two counter epochs. Require three consecutive
++    // increasing samples before using a restarted stream for live inference.
++    fn confirm_runtime_restart(&mut self, sequence: u32) -> bool {
++        let count = match self.runtime_restart {
++            Some((prev, count)) if sequence.wrapping_sub(prev) <= 16 && sequence != prev => count + 1,
++            _ => 1,
++        };
++        self.runtime_restart = Some((sequence, count));
++        count >= 3
++    }
++
+     fn push_field_model_frame(
+         &mut self,
+         sequence: u32,
+@@ -2749,10 +2770,26 @@ impl AppStateInner {
+             .is_some_and(|binding| binding.grid == grid);
+         if !binding_matches
+             || !calibration_source_accepts(&self.calibration_source_node_ids, node_id)
+-            || self.calibration_sequence_fault_node_ids.contains(&node_id)
+         {
+             return false;
+         }
++        if self.calibration_sequence_fault_node_ids.contains(&node_id) {
++            // A capture fault stays latched until cancellation. A completed
++            // baseline is immutable and can warm up again on the same grid.
++            if !(self.bootstrap_baseline_active || self.calibration_model_receipt.is_some())
++                || !self.field_model.as_ref().is_some_and(|m| m.status() == CalibrationStatus::Fresh)
++            {
++                return false;
++            }
++            let Some(node) = self.node_states.get_mut(&node_id) else { return false };
++            if !node.confirm_runtime_restart(sequence) {
++                return false;
++            }
++            node.clear_field_model_history();
++            self.calibration_last_sequences.remove(&node_id);
++            self.calibration_sequence_fault_node_ids.remove(&node_id);
++            info!(node_id, sequence, "CSI stream resumed; rebuilding live calibration window");
++        }
+         let previous_sequence = self.calibration_last_sequences.get(&node_id).copied();
+         match calibration_sequence_order(previous_sequence, sequence) {
+             CalibrationSequenceOrder::Duplicate => return false,
+@@ -2776,11 +2813,17 @@ impl AppStateInner {
+             }
+             CalibrationSequenceOrder::Discontinuity => {
+                 self.calibration_sequence_fault_node_ids.insert(node_id);
++                if self.bootstrap_baseline_active || self.calibration_model_receipt.is_some() {
++                    if let Some(node) = self.node_states.get_mut(&node_id) {
++                        node.clear_field_model_history();
++                        node.confirm_runtime_restart(sequence);
++                    }
++                }
+                 warn!(
+                     node_id,
+                     previous_sequence,
+                     sequence,
+-                    "Calibration source sequence discontinuity exceeded reorder window; restart the empty-room capture"
++                    "CSI sequence discontinuity exceeded reorder window"
+                 );
+                 return false;
+             }
+@@ -3365,6 +3408,26 @@ mod calibration_expiry_tests {
+         state
+     }
+ 
++    #[test]
++    fn calibration_sequence_restart_rewarms_only_the_runtime_window() {
++        for mut state in [state_with_receipt(), state_with_model(true)] {
++            state.field_model = Some(finalized_model(chrono::Utc::now().timestamp_millis() as u64));
++            let grid = state.calibration_grid_binding.unwrap().grid;
++            let now = std::time::Instant::now();
++            state.calibration_last_sequences.insert(5, 9000);
++            for seq in [1, 2] {
++                assert!(!state.maybe_feed_calibration_frame(5, grid, seq, &[0.1; 56], now));
++                assert!(state.calibration_sequence_fault_node_ids.contains(&5));
++                assert!(state.node_states[&5].field_model_history.is_empty());
++            }
++            assert!(state.maybe_feed_calibration_frame(5, grid, 3, &[0.1; 56], now));
++            assert!(state.calibration_sequence_fault_node_ids.is_empty());
++            assert_eq!(state.node_states[&5].field_model_history.len(), 1);
++            assert_eq!(state.calibration_last_sequences[&5], 3);
++            assert!(state.field_model.as_ref().unwrap().modes().is_some());
++        }
++    }
++
+     /// The Mac app's held-out empty check consumes this evidence and refuses to
+     /// store a startup baseline without it. Assert the wire schema and every
+     /// identity field the client matches against its receipt.
+@@ -4769,13 +4832,13 @@ fn smooth_and_classify_node(ns: &mut NodeState, raw: &mut ClassificationInfo, ra
+ 
+     let candidate = raw_classify(sm);
+ 
+-    if candidate == ns.current_motion_level {
++    if candidate == ns.fast_motion_level {
+         ns.debounce_counter = 0;
+         ns.debounce_candidate = candidate;
+     } else if candidate == ns.debounce_candidate {
+         ns.debounce_counter += 1;
+         if ns.debounce_counter >= debounce_frames_needed {
+-            ns.current_motion_level = candidate;
++            ns.fast_motion_level = candidate;
+             ns.debounce_counter = 0;
+         }
+     } else {
+@@ -4783,11 +4846,61 @@ fn smooth_and_classify_node(ns: &mut NodeState, raw: &mut ClassificationInfo, ra
+         ns.debounce_counter = 1;
+     }
+ 
++    confirm_node_presence(ns, dt);
+     raw.motion_level = ns.current_motion_level.clone();
+     raw.presence = raw.motion_level != "absent";
+     raw.confidence = (0.4 + sm * 0.6).clamp(0.0, 1.0);
+ }
+ 
++// Keep fast still/moving transitions, but require sustained evidence for
++// entering or leaving. Count sampled time, never wall time across a dropout.
++fn confirm_node_presence(ns: &mut NodeState, dt: f64) {
++    let changed = (ns.fast_motion_level == "absent") != (ns.current_motion_level == "absent");
++    if changed {
++        ns.pending_presence_s += dt.min(0.25);
++        if ns.pending_presence_s < 5.0 {
++            return;
++        }
++    }
++    ns.pending_presence_s = 0.0;
++    ns.current_motion_level.clone_from(&ns.fast_motion_level);
++}
++
++#[cfg(test)]
++mod ha_stability_tests {
++    use super::*;
++
++    #[test]
++    fn filters_chatter_in_both_directions() {
++        let mut ns = NodeState::new();
++        for _ in 0..30 {
++            for level in ["present_moving", "absent"] {
++                ns.fast_motion_level = level.into();
++                confirm_node_presence(&mut ns, 0.2);
++            }
++        }
++        assert_eq!(ns.current_motion_level, "absent");
++        for level in ["present_still", "absent"] {
++            ns.fast_motion_level = level.into();
++            for _ in 0..19 { confirm_node_presence(&mut ns, 0.25); }
++            assert_ne!(ns.current_motion_level, level);
++            confirm_node_presence(&mut ns, 0.25);
++            assert_eq!(ns.current_motion_level, level);
++        }
++    }
++
++    #[test]
++    fn restart_requires_forward_progress() {
++        let mut node = NodeState::new();
++        for seq in [1, 2, 2, 3, 1, 100, 101] {
++            assert!(!node.confirm_runtime_restart(seq));
++        }
++        assert!(node.confirm_runtime_restart(103));
++        node.clear_field_model_history();
++        assert!(!node.confirm_runtime_restart(104));
++    }
++}
++
+ #[cfg(test)]
+ mod smoothed_presence_tests {
+     //! Every person count is gated on `classification.presence`, so presence

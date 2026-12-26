@@ -16,11 +16,17 @@ jobs:
           git clone --depth 1 --branch v0.9.6-beta.1 --recurse-submodules --shallow-submodules https://github.com/ruvnet/RuView.git /tmp/ruview
           git -C /tmp/ruview rev-parse --short HEAD
           git -C /tmp/ruview apply "$GITHUB_WORKSPACE/patches/mqtt-bridge-person-count.patch"
+          git -C /tmp/ruview apply "$GITHUB_WORKSPACE/patches/csi-recovery-presence.patch"
+          git -C /tmp/ruview apply "$GITHUB_WORKSPACE/patches/linux-vendored-openssl.patch"
 
-      - name: Run mqtt::bridge unit tests
+      - name: Test calibration controller
+        run: python3 -m unittest discover -s ruview_sensing/tests
+
+      - name: Test server stability and MQTT
         run: |
           cd /tmp/ruview/v2
           cargo test --locked -p wifi-densepose-sensing-server --features mqtt --lib mqtt::bridge::tests
+          cargo test --locked -p wifi-densepose-sensing-server --features mqtt --bin sensing-server -- ha_stability_tests calibration_sequence smoothed_presence_tests
 
       - name: Build release sensing-server (x86_64)
         run: |
