@@ -48,9 +48,10 @@ configuration:
   auto_calibrate:
     name: Auto-calibrate (empty room)
     description: >-
-      Automatically start empty-room calibration when needed (after node reboot,
-      add-on restart, or 24h expiry), cancel if someone enters, and finalize once
-      the 10 min / 1000 frame targets are reached.
+      Automatically start empty-room calibration only when calibration is missing
+      or expired (24h), cancel if someone enters, and finalize once the 10 min /
+      minimum frame targets are reached. Does not reset a working calibration on
+      brief Wi-Fi gaps or 12h stale status.
   auto_calibrate_idle_seconds:
     name: Idle delay before auto-calibration (seconds)
     description: How long the room must stay empty before auto-starting calibration (default 180 s = 3 min).

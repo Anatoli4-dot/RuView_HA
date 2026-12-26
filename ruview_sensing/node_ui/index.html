@@ -171,7 +171,7 @@
 
   <section class="card">
     <h2>Калібрування сервера (порожня кімната)</h2>
-    <p class="hint">Потрібне для <b>Heart Rate</b>, <b>Breathing Rate</b>, <b>Someone Sleeping</b> та <b>Possible Distress</b>. Вийдіть із кімнати, натисніть <b>Старт</b>, зачекайте 30–60 с і натисніть <b>Стоп</b>. Потім поверніться самі (1 людина) й посидіть/полежте спокійно.</p>
+    <p class="hint">Потрібне для <b>Heart Rate</b>, <b>Breathing Rate</b>, <b>Someone Sleeping</b> та <b>Possible Distress</b>. Вийдіть із кімнати, натисніть <b>Старт</b>, зачекайте приблизно <b>10 хв</b> (поки <code>elapsed_s &ge; min_duration_s</code> та <code>frame_count &ge; min_frames</code>) і натисніть <b>Стоп</b>. Готове калібрування діє 24 год. Потім поверніться самі (1 людина) й посидіть/полежте спокійно.</p>
     <div class="actions" style="margin-top:0">
       <button class="btn" id="calStart">Старт</button>
       <button class="btn ghost" id="calStop">Стоп</button>
@@ -386,7 +386,15 @@ async function loadCalibration() {
   } else {
     warn.classList.remove('show');
   }
-  el.textContent = JSON.stringify(r.data, null, 2);
+  const status = r.data.status || 'none';
+  const elS = Math.round(Number(r.data.elapsed_s) || 0);
+  const minS = Math.round(Number(r.data.min_duration_s) || 0);
+  const fc = Number(r.data.frame_count) || 0;
+  const mf = Number(r.data.min_frames) || 0;
+  const summary = minS > 0 || mf > 0
+    ? `Статус: ${status} · час: ${elS}/${minS} с · кадри: ${fc}/${mf}\n\n`
+    : `Статус: ${status}\n\n`;
+  el.textContent = summary + JSON.stringify(r.data, null, 2);
   el.style.whiteSpace = 'pre-wrap';
 }
 

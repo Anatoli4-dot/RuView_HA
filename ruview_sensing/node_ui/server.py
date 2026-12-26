@@ -719,9 +719,16 @@ class AutoCalibrator:
 
         presence = self._get_presence()
 
-        if status == "fresh" and not grid_stale:
+        if status == "fresh":
             self.clear_session()
             self.phase = "fresh"
+            return
+
+        if status == "stale":
+            # Between 12h and 24h the baseline is still usable; wait for 24h expiry
+            # (or a manual reset) instead of wiping a working calibration.
+            self.clear_session()
+            self.phase = "stale"
             return
 
         if status == "collecting":
@@ -740,16 +747,13 @@ class AutoCalibrator:
                 self.empty_for_s = 0
                 return
             self.phase = "collecting"
-            if grid_stale or seq_faults:
+            if seq_faults:
                 req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
                 if req:
                     server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/reset", req)
                 self.clear_session()
                 self.cooldown_until = now + 30
-                if seq_faults:
-                    self._log(f"reset faulted collecting session (sequence_fault_node_ids={seq_faults})")
-                else:
-                    self._log("reset stale collecting session (node rebooted?)")
+                self._log(f"reset faulted collecting session (sequence_fault_node_ids={seq_faults})")
                 return
             if presence is True:
                 req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
@@ -779,7 +783,12 @@ class AutoCalibrator:
                     self._log(f"stop failed: {serr or res.get('error') or sst}")
             return
 
-        # Needs calibration: none, uncalibrated, expired, stale, or grid_stale
+        # Only start automatically when calibration is truly missing or expired.
+        if status not in ("none", "uncalibrated", "expired"):
+            self.clear_session()
+            self.phase = status
+            return
+
         with self._lock:
             self.auto_started = False
             self.auto_session_id = None
@@ -789,7 +798,7 @@ class AutoCalibrator:
             self.empty_for_s = now - self.empty_since
             self.phase = "waiting_empty"
             if self.empty_for_s >= self.idle_seconds:
-                if status in ("stale", "expired") or grid_stale:
+                if status == "expired":
                     req, _ = build_calibration_identity_body(self.base_url, self.api_token, cal)
                     if req:
                         server_request(self.base_url, self.api_token, "POST", "/api/v1/calibration/reset", req)
